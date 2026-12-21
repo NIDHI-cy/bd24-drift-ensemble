@@ -54,20 +54,21 @@ State (models, recalls, detectors, buffer) is held on the driver. It is small, a
 - 10 members (default), each an incremental logistic regression (`SGDClassifier` with `partial_fit`), behind a small interface so another learner can be swapped in.
 - The learning rate is constant (default 0.01). A decaying rate would stop the baselines adapting after a drift and make our method look better than it is.
 - Diversity currently comes only from a different seed and oversampling draw per member.
-- **Open issue: this is not enough diversity.** On a synthetic stream (60,000 rows, 1% minority, one abrupt drift, 3 seeds), members disagreed on about 1.3% of records, and recall voting changed no predictions at all compared with uniform voting. Mean prequential G-mean of the alternatives tried:
+- **Members are near-copies.** They agree on 99.7% of records, so recall voting changes nothing compared with uniform voting, and one SGD model with the same oversampling does as well as all ten.
+- **Random feature subsets were tested and rejected as the default** (`feature_fraction`, still configurable). Eight seeds, 60,000 rows, 30 features of which 10 informative, 1% minority, 60% of features per member (`results/part0_subsets.csv`):
 
-  | Members differ by | Records with disagreement | Uniform | Recall | Recall × G-mean |
+  | Prequential G-mean | No drift, subsets on | No drift, off | Abrupt, on | Abrupt, off |
   |---|---|---|---|---|
-  | Seed only (current) | 1.3% | 0.893 | 0.893 | 0.893 |
-  | Random feature subset (5 of 8) | 55% | 0.867 | 0.876 | 0.883 |
-  | Learning rate (0.001 to 0.1) | 8% | 0.890 | 0.890 | 0.894 |
-  | Oversampling ratio (0.05 to 1) | 6% | 0.852 | 0.852 | 0.852 |
+  | Uniform voting | 0.863 | 0.896 | 0.854 | 0.884 |
+  | Recall voting | 0.862 | 0.896 | 0.854 | 0.884 |
+  | Single SGD | 0.834 | 0.897 | 0.828 | 0.885 |
 
-  These are exploratory synthetic results, not findings for the report.
+  Subsets lowered agreement to 89% but made every method worse on all 8 seeds, and recall voting still gained nothing. Members can only differ usefully once replacement gives them different training histories; variants B and C test that.
 
 ### Random oversampling
 - Duplicates minority rows of the current batch, with replacement, up to a target ratio (default 1:1).
-- If a batch has no minority rows, draw from a small capped buffer of recent minority rows. If that is empty too, train without oversampling.
+- With one or a few minority rows, those rows alone are duplicated up to the target.
+- With none, draw from a buffer of the latest 100 minority rows instead. If that is empty too, train on the majority only. After a drift this buffer still holds old-concept rows: at 0.2% minority it spans about 50 batches, and about 13.5% of 1,000-row batches have no minority row.
 - Applied to training data only, after prediction and scoring.
 
 ### Class-weighted voting
@@ -116,6 +117,7 @@ Core code supports any number of classes. Multi-class CIC-IDS2017 is an extensio
 | **Ours** | Random | Per-class recall | On drift | Online |
 | Baseline 1: no resampling | None | Uniform | None | Online |
 | Baseline 2: random oversampling | Random | Uniform | None | Online |
+| Single SGD | Random | n/a | None | Online |
 | Baseline 3: batch KD-tree | KD-tree | n/a | None | Trained once on warm-up |
 
 Baselines 1 and 2 use the same learner and ensemble size as ours, so differences come from our additions.

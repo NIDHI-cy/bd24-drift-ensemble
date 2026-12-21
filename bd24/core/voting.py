@@ -34,6 +34,15 @@ class MemberRecalls:
         return (self._hits + 1) / (self._seen + 2)
 
 
+def pairwise_agreement(votes: np.ndarray) -> float:
+    """Mean share of records on which two members agree; NaN for one member."""
+    m = len(votes)
+    if m < 2:
+        return float("nan")
+    counts = np.stack([(votes == c).sum(axis=0) for c in np.unique(votes)])
+    return float((counts * (counts - 1)).sum(axis=0).mean() / (m * (m - 1)))
+
+
 def vote_weights(recalls: np.ndarray, voting: str) -> np.ndarray:
     """Weight of each member's vote for each class, shape (members, classes)."""
     if voting == "uniform":

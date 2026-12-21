@@ -1,7 +1,8 @@
 import numpy as np
 import pytest
 
-from bd24.core.pipeline import METHODS, Config, Pipeline
+from bd24.core.pipeline import METHODS, SINGLE_SGD, Config, Pipeline
+from bd24.core.oversampling import random_oversample
 from bd24.data.synthetic import make_stream
 from bd24.runners.local import run
 
@@ -53,6 +54,31 @@ def test_members_differ_from_each_other():
     assert not np.allclose(coefs[0], coefs[1])
 
 
+def test_feature_subsets_are_sized_varied_and_repeatable():
+    X, y = make_stream(1000, n_features=30, minority_ratio=0.05)
+    subsets = []
+    for _ in range(2):
+        p = Pipeline(Config(feature_fraction=0.6))
+        p.warm_up(X, y)
+        subsets.append([tuple(m.features) for m in p.members])
+    assert subsets[0] == subsets[1]
+    assert all(len(set(s)) == 18 for s in subsets[0])
+    assert len(set(subsets[0])) == 10
+
+
+def test_member_ignores_columns_outside_its_subset():
+    X, y = make_stream(1000, minority_ratio=0.3)
+    p = Pipeline(Config(n_members=1, feature_fraction=0.5))
+    p.warm_up(X, y)
+    used = p.members[0].features
+    unused = np.setdiff1d(np.arange(8), used)
+    before = p.predict_members(X)
+    for columns, same in [(unused, True), (used, False)]:
+        X2 = X.copy()
+        X2[:, columns] += 100
+        assert np.array_equal(before, p.predict_members(X2)) == same
+
+
 def test_oversampling_improves_minority_recall():
     X, y = make_stream(20_000, minority_ratio=0.01)
     recall = {}
@@ -70,6 +96,66 @@ def test_batches_without_minority_rows_are_handled():
     assert np.isnan(result.recalls[:, 1]).all()
 
 
+@pytest.fixture
+def training_sets(monkeypatch):
+    """Collects what each member is actually trained on, after oversampling."""
+    collected = []
+
+    def spy(*args):
+        collected.append(random_oversample(*args))
+        return collected[-1]
+
+    monkeypatch.setattr("bd24.core.ensemble.random_oversample", spy)
+    return collected
+
+
+@pytest.mark.parametrize("n_minority", [0, 1, 3])
+def test_batches_with_few_minority_rows_still_train_on_balanced_data(training_sets, n_minority):
+    X, y = make_stream(4000, minority_ratio=0.1)
+    first, rest = slice(0, 1000), np.arange(1000, 4000)
+    batch = np.concatenate([rest[y[rest] == 0][:900], rest[y[rest] == 1][:n_minority]])
+    p = Pipeline(Config(n_members=2))
+    p.warm_up(X[first], y[first])
+    training_sets.clear()
+    p.process(X[batch], y[batch])
+
+    # with no minority row in the batch, the latest 100 seen earlier are reused
+    old = X[first][y[first] == 1][-100:]
+    allowed = X[batch][y[batch] == 1] if n_minority else old
+    assert len(training_sets) == 2
+    for X_train, y_train in training_sets:
+        assert np.bincount(y_train).tolist() == [900, 900]
+        assert set(X_train[y_train == 1, 0]) <= set(allowed[:, 0])
+
+
+def test_minority_never_seen_trains_on_majority_only(training_sets):
+    X, y = make_stream(1000, minority_ratio=0.05)
+    p = Pipeline(Config(n_members=2))
+    p.warm_up(X[y == 0], y[y == 0])
+    assert all((y_train == 0).all() for _, y_train in training_sets)
+    assert (p.process(X[y == 0], y[y == 0]).predictions == 0).all()
+
+
+def test_single_sgd_baseline_and_agreement_log():
+    X, y = make_stream(4000, minority_ratio=0.05)
+    single = run(X, y, Config(**SINGLE_SGD), warmup_batches=2)
+    assert np.isnan(single.agreement).all()
+    ensemble = run(X, y, Config(), warmup_batches=2)
+    assert ((ensemble.agreement > 0.5) & (ensemble.agreement <= 1)).all()
+    assert len(ensemble.agreement) == 2
+
+
+def test_predict_changes_no_state():
+    X, y = make_stream(3000, minority_ratio=0.05)
+    a, b = Pipeline(Config(n_members=2)), Pipeline(Config(n_members=2))
+    for p in (a, b):
+        p.warm_up(X[:1000], y[:1000])
+    looked_ahead = a.predict(X[1000:2000])
+    results = [p.process(X[1000:2000], y[1000:2000]) for p in (a, b)]
+    assert np.array_equal(looked_ahead, results[0].predictions)
+    assert np.array_equal(a.predict(X[2000:]), b.predict(X[2000:]))
+
+
 def test_misuse_is_rejected():
     X, y = make_stream(1000)
     with pytest.raises(RuntimeError):
@@ -78,3 +164,5 @@ def test_misuse_is_rejected():
         run(X, y, Config(), batch_size=500, warmup_batches=2)
     with pytest.raises(ValueError):
         Config(voting="majority")
+    with pytest.raises(ValueError):
+        Config(feature_fraction=0)

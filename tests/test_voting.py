@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from bd24.core.voting import MemberRecalls, combine_votes, vote_weights
+from bd24.core.voting import MemberRecalls, combine_votes, pairwise_agreement, vote_weights
 
 
 def test_new_members_start_neutral():
@@ -52,6 +52,12 @@ def test_gmean_variant_silences_an_always_minority_member():
 
 def test_ties_go_to_the_lower_label():
     assert combine_votes(np.array([[1], [0]]), np.ones((2, 2))).tolist() == [0]
+
+
+def test_pairwise_agreement_matches_hand_computation():
+    # record 0: all three pairs agree; record 1: one pair of three agrees
+    assert pairwise_agreement(np.array([[0, 0], [0, 0], [0, 1]])) == pytest.approx(2 / 3)
+    assert np.isnan(pairwise_agreement(np.array([[0, 1]])))
 
 
 def test_unknown_voting_is_rejected():

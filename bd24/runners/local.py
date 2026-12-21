@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from bd24.core.pipeline import METHODS, Config, Pipeline
+from bd24.core.pipeline import METHODS, SINGLE_SGD, Config, Pipeline
 from bd24.data.drift import DriftEvent, inject_drift
 from bd24.data.synthetic import make_stream
 from bd24.eval.recovery import recovery_time
@@ -25,6 +25,7 @@ class RunResult:
     gmean: np.ndarray
     batch_ends: np.ndarray
     recalls: np.ndarray  # (batches, classes), at each batch end
+    agreement: np.ndarray  # mean pairwise member agreement in each batch
 
 
 def run(
@@ -43,7 +44,7 @@ def run(
     pipeline = Pipeline(config)
     predictions = np.full(n, -1, dtype=np.int64)
     gmean = np.full(n, np.nan)
-    ends, recalls = [], []
+    ends, recalls, agreement = [], [], []
     for i, start in enumerate(range(0, n, batch_size)):
         batch = slice(start, min(start + batch_size, n))
         if i < warmup_batches:
@@ -54,7 +55,10 @@ def run(
         gmean[batch] = result.gmean
         ends.append(batch.stop)
         recalls.append(result.recalls)
-    return RunResult(predictions, gmean, np.array(ends), np.array(recalls))
+        agreement.append(result.agreement)
+    return RunResult(
+        predictions, gmean, np.array(ends), np.array(recalls), np.array(agreement)
+    )
 
 
 def main() -> None:
@@ -65,7 +69,7 @@ def main() -> None:
     args = parser.parse_args()
 
     print(f"{'method':<21}{'seed':>4}{'G-mean':>9}{'min. recall':>13}  recovery after drift")
-    for method, settings in METHODS.items():
+    for method, settings in {**METHODS, "single_sgd": SINGLE_SGD}.items():
         for seed in range(args.seeds):
             X, y = make_stream(args.rows, minority_ratio=args.minority_ratio, seed=seed)
             drift = DriftEvent("abrupt", args.rows // 2, features=(0, 1, 2, 3))

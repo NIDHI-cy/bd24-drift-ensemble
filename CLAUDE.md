@@ -62,7 +62,9 @@ Design, component definitions and build order are in `docs/ARCHITECTURE.md`. Rea
 
 ## Status
 
-Build steps 1 (synthetic stream, drift injection, metrics, recovery time) and 2 (ensemble, voting, oversampling, local runner) are done. Open issue before step 3: members are too similar for recall voting to matter; see "Ensemble members" in `docs/ARCHITECTURE.md`. Step 3 is drift detectors and replacement.
+Build steps 1 (synthetic stream, drift injection, metrics, recovery time) and 2 (ensemble, voting, oversampling, local runner) are done. Step 3 (drift detectors and member replacement) is in progress on branch `step-3-drift-replacement`; Part 0 is done. Known result: members are near-copies, so recall voting and even the ensemble itself add nothing yet; see "Ensemble members" in `docs/ARCHITECTURE.md`.
+
+Seeds 0-9 are for tuning. Report final results on seeds 100 and up only.
 
 ## Commands
 
