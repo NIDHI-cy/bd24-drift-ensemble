@@ -27,7 +27,7 @@ from pathlib import Path
 import numpy as np
 
 from bd24.core.pipeline import METHODS, Config, Pipeline
-from bd24.data.drift import DriftEvent, _permute_features, inject_drift
+from bd24.data.drift import DriftEvent, apply_concept, inject_drift
 from bd24.data.synthetic import make_stream
 from bd24.eval.recovery import Recovery, recovery_time
 
@@ -42,7 +42,8 @@ CAPACITIES = {0.01: (100,), 0.002: (100, 10)}
 KINDS = ("abrupt", "gradual")
 GRADUAL = 100  # length of a gradual transition, in minority records
 
-# Swapping features k and 9-k flips their sign in the minority mean. Levels are
+# Minority-only drift: the majority is the same noise in every column, so swapping
+# features k and 9-k only flips their sign in the minority mean. Levels are
 # defined by the cosine between the old and new class direction, not by results.
 SEVERITIES = {
     "mild": (2, 7),  # cosine 0.70
@@ -51,10 +52,23 @@ SEVERITIES = {
 }
 
 
+# Both-class drift: every record also moves by 1.0 along the old minority direction,
+# a third of the distance between the classes. Fixed before seeing any results.
+_DIRECTION = np.linspace(1, -1, 10)
+BOTH_SHIFT = tuple(_DIRECTION / np.linalg.norm(_DIRECTION))
+CONCEPTS = {name: dict(features=f) for name, f in SEVERITIES.items()}
+CONCEPTS["both"] = dict(features=SEVERITIES["medium"], shift=BOTH_SHIFT)
+
+
+def affects(severity: str) -> str:
+    """Which classes a drift moves, as used in all logs and result files."""
+    return {"both": "both_classes", "-": "none"}.get(severity, "minority_only")
+
+
 def concept_cosine(features: tuple[int, ...]) -> float:
     old = np.linspace(1, -1, 10)[None, :]
     new = old.copy()
-    _permute_features(new, DriftEvent("abrupt", 0, features=features), None)
+    apply_concept(new, DriftEvent("abrupt", 0, features=features))
     return float((old * new).sum() / (old**2).sum())
 
 
@@ -89,7 +103,7 @@ def probe_gmean(pipeline: Pipeline, old: np.ndarray, new: np.ndarray, y: np.ndar
 
 @dataclass
 class Base:
-    """A stream before any drift, and variant A trained up to the drift point."""
+    """A stream before any drift, and a pipeline run up to the drift point."""
 
     X: np.ndarray
     y: np.ndarray
@@ -100,13 +114,13 @@ class Base:
     probe: np.ndarray
 
 
-def run_until_drift(ratio: float, capacity: int, seed: int) -> Base:
-    n = ROWS[ratio]
+def run_until_drift(ratio: float, config: Config, seed: int, rows: int | None = None) -> Base:
+    n = rows or ROWS[ratio]
     shape = dict(n_features=30, n_informative=10, separation=1.5)
     X, y = make_stream(n, minority_ratio=ratio, seed=seed, **shape)
     X_probe, y_probe = make_stream(4000, minority_ratio=0.5, seed=seed + 10_000, **shape)
 
-    model = Pipeline(Config(seed=seed, recent_capacity=capacity, **METHODS["recall_voting"]))
+    model = Pipeline(config)
     predictions, probe = np.full(n, -1), np.full(n, np.nan)
     for i in range(0, n // 2, BATCH):
         batch = slice(i, i + BATCH)
@@ -122,17 +136,18 @@ def add_drift(base: Base, severity: str, kind: str, ratio: float, seed: int):
     """Return the drifted X, the logged drift and the probe under the new concept."""
     n = len(base.y)
     end = n // 2 + round(GRADUAL / ratio) if kind == "gradual" else None
-    event = DriftEvent(kind, n // 2, end, features=SEVERITIES[severity])
+    event = DriftEvent(kind, n // 2, end, **CONCEPTS[severity])
     X, _, (drift,) = inject_drift(base.X, base.y, [event], seed=seed)
     X_new = base.X_probe.copy()
-    _permute_features(X_new, DriftEvent("abrupt", 0, features=event.features), None)
+    apply_concept(X_new, DriftEvent("abrupt", 0, **CONCEPTS[severity]))
     return X, drift, X_new
 
 
 def run_stream(task: tuple[float, int, int]) -> list[dict]:
     """Every drift on one base stream; the part before the drift is run once."""
     ratio, capacity, seed = task
-    base = run_until_drift(ratio, capacity, seed)
+    config = Config(seed=seed, recent_capacity=capacity, **METHODS["recall_voting"])
+    base = run_until_drift(ratio, config, seed)
     y = base.y
     rows = []
     for severity, kind in product(SEVERITIES, KINDS):
@@ -142,7 +157,7 @@ def run_stream(task: tuple[float, int, int]) -> list[dict]:
                 copy.deepcopy(base.model), name == "A", X, y, drift,
                 (base.X_probe, X_new, base.y_probe), base.predictions.copy(), base.probe.copy(),
             )  # fmt: skip
-            row = dict(severity=severity, drift=kind, minority_ratio=ratio)
+            row = dict(affects=affects(severity), severity=severity, drift=kind, minority_ratio=ratio)
             row.update(recent_capacity=capacity, model=name, seed=seed)
             for measure, trace in traces.items():
                 row.update(summarise(measure, trace, y, drift.start, ratio))

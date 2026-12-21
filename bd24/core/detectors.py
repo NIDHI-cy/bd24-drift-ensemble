@@ -3,6 +3,9 @@
 Both detectors come from river 0.22. Its defaults are:
 ADWIN         delta=0.002, clock=32, max_buckets=5, min_window_length=5, grace_period=10
 Page-Hinkley  min_instances=30, delta=0.005, threshold=50, alpha=0.9999, mode="both"
+
+ADWIN and Page-Hinkley only raise the alarm. When the change happened is estimated
+by a separate split method, `_records_since_change`, which is ours, not river's.
 """
 
 from collections import deque
@@ -11,6 +14,19 @@ from dataclasses import dataclass
 import numpy as np
 from river.drift import ADWIN, PageHinkley
 from scipy.special import xlogy
+
+
+# (majority, minority) settings, chosen on tuning seeds 0-7 for the most detection
+# above chance with at most about 1 false alarm per 60,000 rows in total. The
+# majority was tuned on both-class drift, the minority on minority-only drift.
+#
+# ADWIN's deltas are tuned sensitivities WITHOUT any formal guarantee. A delta of
+# 0.8 does not bound the false alarm rate, and majority errors are correlated
+# within a batch, which ADWIN's theory excludes. Only measured rates count.
+DETECTOR_PARAMS = {
+    "adwin": ({"delta": 1e-16}, {"clock": 1, "delta": 0.8}),
+    "page_hinkley": ({"threshold": 150}, {"threshold": 5, "delta": 0.1}),
+}
 
 
 @dataclass(frozen=True)

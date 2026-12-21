@@ -4,7 +4,8 @@ Variant A never reacts to an alarm, so its errors are recorded once per stream
 and every detector setting is replayed on the same recording.
 
     python -m bd24.eval.detection collect    # record variant A (slow, once)
-    python -m bd24.eval.detection tune       # all settings, tuning seeds
+    python -m bd24.eval.detection tune       # all settings, tuning seeds, minority-only drift
+    python -m bd24.eval.detection majority   # majority settings, tuning seeds, both-class drift
     python -m bd24.eval.detection evaluate   # chosen settings, validation seeds
 """
 
@@ -21,12 +22,13 @@ from pathlib import Path
 
 import numpy as np
 
-from bd24.core.detectors import ErrorDetectors, RatioDetector
+from bd24.core.detectors import DETECTOR_PARAMS, ErrorDetectors, RatioDetector
 from bd24.core.pipeline import METHODS, Config
 from bd24.data.drift import DriftEvent, inject_drift
 from bd24.data.synthetic import make_stream
 from bd24.eval.headroom import (
     BATCH,
+    CONCEPTS,
     HOLD,
     KINDS,
     ROWS,
@@ -34,6 +36,7 @@ from bd24.eval.headroom import (
     WARMUP,
     WINDOW,
     add_drift,
+    affects,
     after_drift,
     minority_until,
     run_until_drift,
@@ -50,15 +53,7 @@ NEW_RATIO = {0.01: 0.002, 0.002: 0.01}  # imbalance shift: one falls, one rises
 HORIZON = 100  # minority records after the drift is complete that count as detection
 LOSS = 200  # lost G-mean is summed over this many minority records' worth of rows
 
-# Per-class settings: (majority, minority). Chosen on the tuning seeds only, for
-# the most detection above chance with at most about 1 false alarm per 60,000
-# rows in total at both ratios. ADWIN's deltas are tuned sensitivities, not true
-# error rates: majority errors are correlated within a batch, which ADWIN does
-# not expect, while river's bound is very conservative on few minority records.
-CHOSEN = {
-    "adwin": ({"delta": 1e-16}, {"clock": 1, "delta": 0.8}),
-    "page_hinkley": ({"threshold": 200}, {"threshold": 5, "delta": 0.1}),
-}
+CHOSEN = DETECTOR_PARAMS
 MINORITY_GRID = {
     "adwin": [dict(clock=1, delta=d) for d in (0.002, 0.01, 0.05, 0.1, 0.2, 0.3, 0.5, 0.8)],
     "page_hinkley": [
@@ -66,8 +61,8 @@ MINORITY_GRID = {
     ],
 }
 MAJORITY_GRID = {
-    "adwin": [dict(delta=d) for d in (0.002, 1e-4, 1e-6, 1e-9, 1e-12, 1e-16)],
-    "page_hinkley": [dict(threshold=t) for t in (50, 100, 200)],
+    "adwin": [dict(delta=d) for d in (0.002, 1e-4, 1e-6, 1e-9, 1e-12, 1e-16, 1e-24)],
+    "page_hinkley": [dict(threshold=t) for t in (50, 100, 125, 150, 200)],
 }
 
 
@@ -91,17 +86,19 @@ class Recording:
     gmean_lost: float | None = None
 
 
-def cache_file(ratio: float, seed: int) -> Path:
-    return CACHE / f"{ratio}_{seed}.pkl"
+def cache_file(ratio: float, seed: int, both: bool) -> Path:
+    return CACHE / f"{ratio}_{seed}{'_both' if both else ''}.pkl"
 
 
-def load(task: tuple[float, int]) -> list[Recording]:
-    return [Recording(**fields) for fields in pickle.loads(cache_file(*task).read_bytes())]
+def load(ratio: float, seed: int, both: bool) -> list[Recording]:
+    """Both-class drifts if `both`, otherwise all other streams."""
+    fields = pickle.loads(cache_file(ratio, seed, both).read_bytes())
+    return [Recording(**f) for f in fields]
 
 
-def collect(task: tuple[float, int]) -> None:
-    ratio, seed = task
-    base = run_until_drift(ratio, Config.recent_capacity, seed)
+def collect(task: tuple[float, int, bool]) -> None:
+    ratio, seed, both = task
+    base = run_until_drift(ratio, Config(seed=seed, **METHODS["recall_voting"]), seed)
     recordings = []
 
     def record(drift, severity, y, predictions, **details):
@@ -114,7 +111,7 @@ def collect(task: tuple[float, int]) -> None:
             )
         )  # fmt: skip
 
-    for severity, kind in product(SEVERITIES, KINDS):
+    for severity, kind in product(["both"] if both else SEVERITIES, KINDS):
         X, drift, X_new = add_drift(base, severity, kind, ratio, seed)
         predictions = base.predictions.copy()
         probes = (base.X_probe, X_new, base.y_probe)
@@ -134,6 +131,10 @@ def collect(task: tuple[float, int]) -> None:
             gmean_lost=gmean_lost(probe, drift.start, round(LOSS / ratio), span),
         )  # fmt: skip
 
+    if both:
+        save(recordings, task)
+        return
+
     event = DriftEvent("imbalance", len(base.y) // 2, minority_ratio=NEW_RATIO[ratio])
     X, y, (drift,) = inject_drift(base.X, base.y, [event], seed=seed)
     model, predictions = copy.deepcopy(base.model), np.full(len(y), -1)
@@ -150,8 +151,12 @@ def collect(task: tuple[float, int]) -> None:
     steady = run(X, y, Config(seed=seed, **METHODS["recall_voting"]), BATCH, WARMUP // BATCH)
     record("none", "-", y, steady.predictions)
 
+    save(recordings, task)
+
+
+def save(recordings: list[Recording], task: tuple[float, int, bool]) -> None:
     CACHE.mkdir(parents=True, exist_ok=True)
-    cache_file(ratio, seed).write_bytes(pickle.dumps([vars(r) for r in recordings]))
+    cache_file(*task).write_bytes(pickle.dumps([vars(r) for r in recordings]))
 
 
 def judge(rec: Recording, alarms) -> dict:
@@ -171,10 +176,11 @@ def judge(rec: Recording, alarms) -> dict:
         result["label"] = first.label
         result["delay_rows"] = first.row - rec.start
         result["delay_minority"] = count_minority(rec, rec.start, first.row)
-        # positive: estimated change lies after the true drift start
+        # Positive: dated too late, so this many new records are thrown away.
+        # Negative: dated too early, so this many old records are kept.
         sign = 1 if first.change_row >= rec.start else -1
         low, high = sorted((rec.start, first.change_row))
-        result["change_error_minority"] = sign * count_minority(rec, low, high)
+        result["change_error_minority"] = sign * count_minority(rec, low, high - 1)
         if rec.recovery_status == "recovered":
             result["late"] = result["delay_rows"] >= rec.recovery_rows
         elif rec.recovery_status == "no_drop":
@@ -190,13 +196,14 @@ def count_minority(rec: Recording, first: int, last: int) -> int:
 def describe(rec: Recording) -> dict:
     names = ("ratio", "drift", "severity", "seed", "recovery_status", "recovery_rows",
              "recovery_minority", "gmean_before", "gmean_lost")  # fmt: skip
-    return {k: getattr(rec, k) for k in names} | {"scored_rows": len(rec.rows)}
+    row = {k: getattr(rec, k) for k in names}
+    return row | {"affects": affects(rec.severity), "scored_rows": len(rec.rows)}
 
 
 def tune_one(task: tuple[float, int]) -> list[dict]:
     """Each class on its own, so its settings can be chosen separately."""
     results = []
-    for rec in load(task):
+    for rec in load(*task, both=False):
         minority = rec.y == 1
         for detector in CHOSEN:
             for params in MINORITY_GRID[detector]:
@@ -213,9 +220,24 @@ def tune_one(task: tuple[float, int]) -> list[dict]:
     return results
 
 
+def tune_majority(task: tuple[float, int]) -> list[dict]:
+    """The majority detector where the majority really drifts, plus no drift."""
+    results = []
+    steady = [rec for rec in load(*task, both=False) if rec.drift == "none"]
+    for rec in load(*task, both=True) + steady:
+        for detector in CHOSEN:
+            for params in MAJORITY_GRID[detector]:
+                detectors = ErrorDetectors(detector, (params, None))
+                # minority records are needed too: they count down the cooldown
+                alarms = detectors.update(rec.rows, rec.y, rec.predictions)
+                results.append(dict(watched=0, detector=detector, params=str(params))
+                               | describe(rec) | judge(rec, alarms))  # fmt: skip
+    return results
+
+
 def evaluate_one(task: tuple[float, int]) -> list[dict]:
     results = []
-    for rec in load(task):
+    for rec in load(*task, both=False) + load(*task, both=True):
         for detector, params in CHOSEN.items():
             alarms = ErrorDetectors(detector, params).update(rec.rows, rec.y, rec.predictions)
             by_class = {f"alarms_class_{c}": sum(a.label == c for a in alarms) for c in (0, 1)}
@@ -284,7 +306,7 @@ def print_evaluation(rows: list[dict]) -> None:
     print("\nDelay and recovery in minority records; change error > 0 means dated too late")
     print(f"{'ratio':<7}{'drift':<9}{'severity':<9}{'A before':>9}{'A lost':>8}{'A recov.':>9}   "
           f"{'detector':<14}{'detected':>9}{'chance':>8}{'delay':>12}{'late':>7}{'change err':>14}{'false':>7}")  # fmt: skip
-    for ratio, kind, severity, detector in product(ROWS, KINDS, SEVERITIES, CHOSEN):
+    for ratio, kind, severity, detector in product(ROWS, KINDS, CONCEPTS, CHOSEN):
         key = (ratio, kind, severity, detector)
         part = [r for r in rows if (r["ratio"], r["drift"], r["severity"], r["detector"]) == key]
         found = [r for r in part if r["detected"]]
@@ -312,18 +334,19 @@ def pm(values: list[float]) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Detectors alone, on variant A's errors")
-    parser.add_argument("stage", choices=("collect", "tune", "evaluate"))
+    parser.add_argument("stage", choices=("collect", "tune", "majority", "evaluate"))
     parser.add_argument("--workers", type=int, default=9)
     args = parser.parse_args()
 
     seeds = {"collect": [*TUNING_SEEDS, *VALIDATION_SEEDS], "tune": TUNING_SEEDS,
-             "evaluate": VALIDATION_SEEDS}[args.stage]  # fmt: skip
+             "majority": TUNING_SEEDS, "evaluate": VALIDATION_SEEDS}[args.stage]  # fmt: skip
     tasks = list(product(sorted(ROWS), seeds))  # longest streams first
     with ProcessPoolExecutor(args.workers) as pool:
         if args.stage == "collect":
-            list(pool.map(collect, [t for t in tasks if not cache_file(*t).exists()]))
+            streams = [(*t, both) for both in (False, True) for t in tasks]
+            list(pool.map(collect, [s for s in streams if not cache_file(*s).exists()]))
             return
-        work = tune_one if args.stage == "tune" else evaluate_one
+        work = {"tune": tune_one, "majority": tune_majority, "evaluate": evaluate_one}[args.stage]
         rows = [row for result in pool.map(work, tasks) for row in result]
 
     out = Path(f"results/part1_{args.stage}.csv")
@@ -333,7 +356,7 @@ def main() -> None:
         writer = csv.DictWriter(f, fieldnames=fields)
         writer.writeheader()
         writer.writerows(rows)
-    print_tuning(rows) if args.stage == "tune" else print_evaluation(rows)
+    print_evaluation(rows) if args.stage == "evaluate" else print_tuning(rows)
 
 
 if __name__ == "__main__":

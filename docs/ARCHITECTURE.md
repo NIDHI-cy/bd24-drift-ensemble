@@ -1,6 +1,6 @@
 # BD-24 Architecture
 
-Status: steps 1 and 2 of the build order are done; the rest is planned. Numbers marked (default) are starting values to tune on the warm-up segment, not results.
+Status: steps 1 and 2 of the build order are done, and step 3 up to member replacement (Part 2); the rest is planned. Numbers marked (default) are starting values to tune on the warm-up segment, not results.
 
 ## 1. Main idea
 
@@ -40,10 +40,10 @@ The order matters: scoring always uses state from before the batch.
 1. **Sort** the batch by `seq`.
 2. **Predict** with every member, then combine by weighted vote. *(Spark: ensemble is broadcast, rows are scored in parallel with `mapInPandas`.)*
 3. **Score**: update prequential metrics from the true labels.
-4. **Update weights**: update each member's per-class recall.
-5. **Detect**: feed the ensemble's errors to the drift detectors in `seq` order.
-6. **Replace**: if drift fired, swap out the weakest members.
-7. **Train**: each member randomly oversamples the batch, then does an incremental update. *(Spark: batch is broadcast, one task per member.)*
+4. **Detect**: feed the ensemble's errors to the drift detectors in `seq` order.
+5. **Update weights**: update each member's per-class recall.
+6. **Replace**: if drift fired, drop buffered rows from before the change point and swap out the weakest members. New members learn this batch in their warm start.
+7. **Train**: each other member randomly oversamples the batch, then does an incremental update. *(Spark: batch is broadcast, one task per member.)*
 8. **Log** metrics, events and stage timings.
 
 State (models, recalls, detectors, buffer) is held on the driver. It is small, and detectors need strictly ordered input.
@@ -68,11 +68,13 @@ State (models, recalls, detectors, buffer) is held on the driver. It is small, a
 ### Random oversampling
 - Duplicates minority rows of the current batch, with replacement, up to a target ratio (default 1:1).
 - With one or a few minority rows, those rows alone are duplicated up to the target.
-- With none, draw from a buffer of the latest 100 minority rows instead. If that is empty too, train on the majority only. After a drift this buffer still holds old-concept rows: at 0.2% minority it spans about 50 batches, and about 13.5% of 1,000-row batches have no minority row.
+- With none, draw from a buffer of the latest 100 minority rows instead. If no minority row was ever seen, train on the majority only. If an alarm emptied the buffer, skip training on that batch and log it: majority rows alone would push members towards the majority. After a drift this buffer still holds old-concept rows: at 0.2% minority it spans about 50 batches, and about 13.5% of 1,000-row batches have no minority row.
 - Applied to training data only, after prediction and scoring.
 
 ### Class-weighted voting
-For member *m* and class *c*, keep a recall `r[m,c]` with exponential fading, updated only when a true sample of class *c* arrives, so the majority cannot dilute it. A Beta(1,1) prior gives new members a neutral 0.5.
+For member *m* and class *c*, keep a recall `r[m,c]` with exponential fading, updated only when a true sample of class *c* arrives, so the majority cannot dilute it. A Beta(1,1) prior gives the first members a neutral 0.5.
+
+A **replacement member** starts at the survivors' average recall, counted as *k* records of each class, and its own results are then blended in. *k* = 3, 5, 10 and 20 were compared for variant C on seeds 0-7: mean lost G-mean differed by less than 0.1%, so *k* does not matter here and stays at 5.
 
 ```
 score(c) = sum over m of r[m,c] * [member m predicts c]
@@ -85,35 +87,45 @@ Known weakness: a member that always predicts "fraud" has perfect fraud recall, 
 Implemented in `bd24/core/detectors.py` on river 0.22.0 (pinned).
 - ADWIN and Page-Hinkley behind one interface, **one detector per true class**, fed record by record with the ensemble's 0/1 errors. Rows must strictly increase, so oversampled duplicates are rejected.
 - Only **rising** error raises an alarm. river's ADWIN also fires on improvement and then drops its window; that restarts the detector without an alarm.
-- **Change point:** the most likely split of the stored errors into two constant rates. Both detectors' own estimates reached far back into the old concept.
+- **ADWIN and Page-Hinkley only raise the alarm. A separate split method estimates the change point:** the most likely split of the stored errors into two constant rates. Both detectors' own estimates reached far back into the old concept.
+- **ADWIN's deltas (1e-16 for the majority, 0.8 for the minority) are tuned sensitivities with no formal guarantee.** At 0.8, ADWIN's false-alarm bound means nothing; false alarms are measured instead.
 - An alarm resets all class detectors, which then ignore the stream for 30 minority records (default).
 - A separate **ratio detector** (ADWIN on "is this a minority record?") is log-only and never replaces members.
 
-Settings were chosen on seeds 0-7 and checked on seeds 20-27, on variant A's errors (`bd24/eval/detection.py`, `results/part1_*.csv`). Delay and A's recovery in minority records; "late" means the alarm came after A had recovered:
+Settings were chosen on seeds 0-7 and checked on seeds 20-27, on variant A's errors (`bd24/eval/detection.py`, `results/part1_*.csv`). Cells are found / delay / late / change-point error. Delay, error and A's recovery are in minority records. "Late" means the alarm came after A had recovered. A positive error means the change was dated too late (new records thrown away), a negative one too early (old records kept).
 
-| Ratio | Drift | Severity | A recovers | ADWIN found / delay / late | Page-Hinkley found / delay / late |
+| Ratio | Drift | Severity | A recovers | ADWIN | Page-Hinkley |
 |---|---|---|---|---|---|
-| 1% | Abrupt | Mild | 16 | 1/8, 28, 1 | 1/8, 28, 1 |
-| 1% | Abrupt | Medium | 27 | 8/8, 8, 0 | 8/8, 7, 0 |
-| 1% | Abrupt | Severe | 25 | 8/8, 8, 0 | 8/8, 7, 0 |
-| 1% | Gradual | Mild | 45 | 2/8, 97, 2 | 1/8, 45, 1 |
-| 1% | Gradual | Medium | 105 | 6/8, 42, 0 | 5/8, 39, 0 |
-| 1% | Gradual | Severe | 114 | 8/8, 32, 0 | 8/8, 34, 0 |
-| 0.2% | Abrupt | Mild | 25 | 4/8, 40, 2 | 2/8, 44, 2 |
-| 0.2% | Abrupt | Medium | 92 | 8/8, 18, 1 | 8/8, 22, 1 |
-| 0.2% | Abrupt | Severe | 148 | 8/8, 12, 0 | 8/8, 9, 0 |
-| 0.2% | Gradual | Mild | 79 | 5/8, 101, 3 | 3/8, 67, 2 |
-| 0.2% | Gradual | Medium | 162 | 8/8, 36, 0 | 8/8, 34, 0 |
-| 0.2% | Gradual | Severe | 193 | 8/8, 27, 0 | 8/8, 30, 0 |
+| 1% | Abrupt | Mild | 16 | 1/8, 28, 1, +1 | 1/8, 28, 1, +1 |
+| 1% | Abrupt | Medium | 27 | 8/8, 8, 0, -1 | 8/8, 7, 0, -1 |
+| 1% | Abrupt | Severe | 25 | 8/8, 8, 0, -1 | 8/8, 7, 0, -1 |
+| 1% | Abrupt | **Both classes** | 25 | 8/8, 6, 0, 0 | 8/8, 10, 0, -1 |
+| 1% | Gradual | Mild | 45 | 2/8, 97, 2, +30 | 1/8, 45, 1, +11 |
+| 1% | Gradual | Medium | 105 | 6/8, 42, 0, +24 | 5/8, 39, 0, +21 |
+| 1% | Gradual | Severe | 114 | 8/8, 32, 0, +20 | 8/8, 31, 0, +17 |
+| 1% | Gradual | **Both classes** | 108 | 7/8, 48, 0, +30 | 8/8, 50, 0, +29 |
+| 0.2% | Abrupt | Mild | 25 | 4/8, 40, 2, +37 | 6/8, 52, 5, +46 |
+| 0.2% | Abrupt | Medium | 92 | 8/8, 18, 1, +11 | 8/8, 22, 1, +9 |
+| 0.2% | Abrupt | Severe | 148 | 8/8, 12, 0, +6 | 8/8, 9, 0, -3 |
+| 0.2% | Abrupt | **Both classes** | 110 | 8/8, 7, 0, +5 | 8/8, 10, 0, +7 |
+| 0.2% | Gradual | Mild | 79 | 5/8, 101, 3, +89 | 5/8, 63, 4, +61 |
+| 0.2% | Gradual | Medium | 162 | 8/8, 36, 0, +26 | 8/8, 34, 0, +25 |
+| 0.2% | Gradual | Severe | 193 | 8/8, 27, 0, +20 | 8/8, 30, 0, +21 |
+| 0.2% | Gradual | **Both classes** | 187 | 8/8, 25, 0, +20 | 8/8, 30, 0, +22 |
 
-False alarms per 60,000 rows without drift: ADWIN 0.08 (1%) and 0.18 (0.2%); Page-Hinkley 0.05 and 0.08. By chance alone ADWIN would "detect" 13-25% of drifts at 0.2%, because the detection window there is 50,000-100,000 rows. An imbalance shift also sets off the error detectors in some runs.
-
-The injected drifts change only the minority class: the synthetic majority is symmetric noise, so permuting its features leaves its distribution unchanged. They are therefore already minority-only drifts.
+- False alarms per 60,000 rows without drift: ADWIN 0.08 (1%) and 0.18 (0.2%); Page-Hinkley 0.15 and 0.28. An imbalance shift also sets off the error detectors: 0.39 to 0.68.
+- By chance alone, ADWIN would "detect" 13-25% and Page-Hinkley 20-37% of drifts at 0.2%, because the detection window there is 50,000-100,000 rows.
+- The majority detectors were re-tuned on both-class drift. ADWIN kept its setting; Page-Hinkley's threshold went from 200, which found only 25% of drifts at 1% abrupt, to 150, at the cost of more false alarms.
+- For gradual drift the error is measured from the start of the transition, so a positive error is expected.
 
 ### Replacement policy
-- On drift: rank members by recent G-mean, replace the worst 30% (default).
-- New members train only on records after the estimated change point. All variants with an alarm also discard minority rows from before it, so C minus H isolates replacement.
-- A cool-down of a few batches prevents repeated replacement for one drift.
+Implemented in `bd24/core/replacement.py` and `Pipeline._replace_if_due`.
+- **On an error alarm:** drop buffered rows from before the estimated change point, then replace the worst 3 of 10 by recent G-mean (minority recall fades at 0.9 per record, so it spans about 10). Exact ties are broken by a seeded random choice. Ratio alarms never replace members.
+- **New members** get a new id, hence new random draws. They train on post-change records only, repeating oversampled passes up to 10,000 records, the size of the initial warm-up. The current batch is part of these records, so they skip its normal training step.
+- **Fallback:** with fewer than 5 minority records after the change point, replacement waits for a later batch.
+- **Repeat rule:** if, 30 minority records after a replacement, G-mean is still below 90% of its level before the change, replace another 3, once per alarm (`still_low`, `max_repeats`).
+- Every variant with an alarm drops old rows the same way, so C minus H isolates replacement.
+- Retired members keep training on the side only to log their G-mean next to the new members and the survivors. They never affect predictions.
 - Trade-off to study: a larger buffer gives more fraud examples, but they may come from the old concept.
 
 ## 5. Datasets and drift injection
@@ -134,11 +146,18 @@ Core code supports any number of classes. Multi-class CIC-IDS2017 is an extensio
 
 **Main risk:** at 492 frauds, a segment between drift points may hold only 100 to 150. Fraud-side detection will be slow and noisy. Use few drift points (2 or 3), several seeds, and report the spread.
 
+### Which classes drift
+
+- **Minority-only drift** (mild, medium, severe): permuting features changes only the minority, because the synthetic majority is symmetric noise.
+- **Both-class drift**: the medium permutation plus a shift of all records by 1.0 along the old minority direction. Its size was fixed before seeing any result.
+
+Results carry this label in the `affects` column.
+
 ### Drift severity and headroom
 
 Proposed severity levels, defined by the cosine between the old and new class direction and chosen before looking at any results: **mild** 0.70, **medium** 0.02, **severe** -0.88 (`SEVERITIES` in `bd24/eval/headroom.py`). Results are reported for all of them.
 
-Variant A (oversampling + recall voting, no replacement) already adapts by itself. Minority records until its G-mean on fresh probe data is back at 95% of the pre-drift level, mean over 8 seeds (`results/headroom.csv`; a gradual transition itself lasts 100 minority records):
+Variant A (oversampling + recall voting, no replacement) already adapts by itself. For minority-only drift, minority records until its G-mean on fresh probe data is back at 95% of the pre-drift level, mean over 8 seeds (`results/headroom.csv`; a gradual transition itself lasts 100 minority records):
 
 | Drift | Severity | 1% | 0.2% | 0.2%, 10-row buffer |
 |---|---|---|---|---|
@@ -179,10 +198,28 @@ Step 3 variants, all with 1,000-row batches, 1:1 oversampling and a 100-row mino
 | C (full method) | ADWIN: clear old rows, replace 3 of 10 | Recall |
 | D | Page-Hinkley: clear old rows, replace 3 of 10 | Recall |
 | E | Fixed interval, as many replacements as C; change point set back by C's average lag on the tuning seeds | Recall |
-| F | True drift points: clear old rows, replace 3 of 10 (upper reference) | Recall |
+| F (true-change-point reference) | 10 minority records after the true change: clear old rows, replace 3 of 10. Not an upper bound | Recall |
 | G | As C, with ratio-based duplication updated on ratio alarms | Recall |
 | H | ADWIN: clear old rows only | Recall |
 | S | One SGD model; ADWIN: clear old rows, replace the model | n/a |
+
+### Pilot of the Step 3 variants
+
+Tuning seeds 0-7 only, so these are **not final results** (`bd24/eval/pilot.py`, `results/part2_*.csv`). Lost G-mean over 200 minority records' worth of rows after the drift, on fresh probe records; mean paired difference, negative is better for the first variant:
+
+| Stream | A loses | H-A | C-A | C-H | C-S | C-A10 |
+|---|---|---|---|---|---|---|
+| 0.2% abrupt medium | 4620 | -1145 | -1119 | +25 | -299 | +679 |
+| 0.2% abrupt severe | 9928 | -4679 | -4683 | -4 | +54 | +1453 |
+| 0.2% gradual severe | 19139 | -1247 | -934 | +313 | +621 | +1612 |
+| 1% abrupt severe | 1170 | 0 | -2 | -2 | +90 | -2 |
+
+- **The gain at 0.2% comes from dropping old rows, not from replacing members.** C equals H within noise under severe abrupt drift and at 1%, is slightly worse on 7 of 8 seeds under medium drift, and worse on all 8 under gradual drift.
+- At 1% nothing helps: A recovers in 25 minority records and new batches bring enough minority rows.
+- A10 loses less because its own pre-drift level is 0.015 lower. Its mean G-mean over the same window is lower than C's under medium drift and about equal under severe drift.
+- New members are at best slightly better than the ones they replace and often worse, since they learn from few minority records. The three worst are barely distinguishable: the 3rd and 4th worst usually differ by about 0.0001 in score.
+- One badly dated change point at 1% (90 minority records too early) produced new members with zero G-mean at first.
+- False alarms cost C at most 0.0017 G-mean on no-drift and imbalance-shift streams.
 
 ## 7. Metrics
 
@@ -215,7 +252,8 @@ bd24/
   data/        synthetic.py  prepare.py  drift.py
   baselines/   kdtree.py
   runners/     local.py  spark.py  producer.py
-  eval/        recovery.py  compare.py  plots.py
+  eval/        recovery.py  headroom.py  detection.py  reference.py  pilot.py
+               compare.py  plots.py
 configs/       one YAML per experiment
 docker/        Dockerfile  compose.yaml
 tests/

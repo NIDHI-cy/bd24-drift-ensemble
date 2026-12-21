@@ -4,24 +4,54 @@ import numpy as np
 
 
 class RecentRows:
-    """The last `capacity` rows of each class, for batches that lack a class."""
+    """The latest original records of each class, with their stream rows.
 
-    def __init__(self, n_classes: int, capacity: int = 100):
-        if capacity < 1:
-            raise ValueError("capacity must be at least 1")
-        self.capacity = capacity
-        self._rows = [None] * n_classes
+    Used for batches that lack a class and to warm-start new members.
+    `capacity` is one number for all classes or one per class.
+    """
 
-    def add(self, X: np.ndarray, y: np.ndarray) -> None:
-        for c, old in enumerate(self._rows):
-            new = X[y == c][-self.capacity :]
+    def __init__(self, n_classes: int, capacity: int | tuple[int, ...] = 100):
+        capacities = (capacity,) * n_classes if isinstance(capacity, int) else tuple(capacity)
+        if len(capacities) != n_classes or min(capacities) < 1:
+            raise ValueError("capacity must be at least 1, for every class")
+        self._capacities = capacities
+        self._records = [None] * n_classes
+        self._rows = [np.empty(0, dtype=np.int64) for _ in range(n_classes)]
+        self._next_row = 0
+
+    def add(self, X: np.ndarray, y: np.ndarray, rows: np.ndarray | None = None) -> None:
+        """Without `rows`, records are numbered in the order they are added."""
+        if rows is None:
+            rows = np.arange(self._next_row, self._next_row + len(y))
+        if len(rows):
+            self._next_row = int(rows[-1]) + 1
+        for c, size in enumerate(self._capacities):
+            new = X[y == c][-size:]
             if len(new):
+                old = self._records[c]
                 joined = new if old is None else np.concatenate([old, new])
-                self._rows[c] = joined[-self.capacity :].copy()
+                self._records[c] = joined[-size:].copy()
+                self._rows[c] = np.concatenate([self._rows[c], rows[y == c]])[-size:]
 
     def get(self, c: int) -> np.ndarray | None:
-        """Rows of class `c`, oldest first, or None if none were ever seen."""
+        """Records of class `c`, oldest first, or None if there are none."""
+        records = self._records[c]
+        return records if records is not None and len(records) else None
+
+    def rows(self, c: int) -> np.ndarray:
+        """Stream rows of the records of class `c`."""
         return self._rows[c]
+
+    def drop_before(self, row: int) -> None:
+        """Forget every record from before `row`."""
+        for c, records in enumerate(self._records):
+            if records is not None:
+                keep = self._rows[c] >= row
+                self._records[c], self._rows[c] = records[keep], self._rows[c][keep]
+
+    def emptied(self, c: int) -> bool:
+        """True if class `c` was seen before but all its records were dropped."""
+        return self._records[c] is not None and len(self._records[c]) == 0
 
 
 def random_oversample(

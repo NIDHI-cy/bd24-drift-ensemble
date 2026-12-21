@@ -50,11 +50,32 @@ class Member:
         rng = np.random.default_rng([self.seed, self.member_id, batch_index])
         if oversample_ratio is not None:
             X, y = random_oversample(X, y, rng, recent, self.n_classes, oversample_ratio)
+        self._fit(X, y, rng)
+        return self
+
+    def warm_start(
+        self, X: np.ndarray, y: np.ndarray, recent: RecentRows, ratio: float, n_records: int
+    ) -> "Member":
+        """First training of a new member, on records after the change point only.
+
+        Passes over them, with a new random oversample each time, until it has
+        seen `n_records` records: few real records need more than one pass.
+        """
+        self.features = self._choose_features(X.shape[1])
+        done = 0
+        while done < n_records:
+            # The trailing 2 separates these draws from the per-batch ones.
+            rng = np.random.default_rng([self.seed, self.member_id, done, 2])
+            X_pass, y_pass = random_oversample(X, y, rng, recent, self.n_classes, ratio)
+            self._fit(X_pass, y_pass, rng)
+            done += len(y_pass)
+        return self
+
+    def _fit(self, X: np.ndarray, y: np.ndarray, rng: np.random.Generator) -> None:
         order = rng.permutation(len(y))
         self._model.partial_fit(
             X[np.ix_(order, self.features)], y[order], classes=np.arange(self.n_classes)
         )
-        return self
 
     def _choose_features(self, n_features: int) -> np.ndarray:
         """Random columns that depend only on (seed, member)."""

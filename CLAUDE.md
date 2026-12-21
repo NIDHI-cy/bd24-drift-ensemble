@@ -62,7 +62,7 @@ Design, component definitions and build order are in `docs/ARCHITECTURE.md`. Rea
 
 ## Status
 
-Build steps 1 (synthetic stream, drift injection, metrics, recovery time) and 2 (ensemble, voting, oversampling, local runner) are done. Step 3 (drift detectors and member replacement) is in progress on branch `step-3-drift-replacement`; Part 0 and Part 1 (detectors) are done; Part 2 is member replacement. Known result: members are near-copies, so recall voting and even the ensemble itself add nothing yet; see "Ensemble members" in `docs/ARCHITECTURE.md`.
+Build steps 1 (synthetic stream, drift injection, metrics, recovery time) and 2 (ensemble, voting, oversampling, local runner) are done. Step 3 (drift detectors and member replacement) is in progress on branch `step-3-drift-replacement`; Parts 0, 1 (detectors) and 2 (member replacement) are done; Part 3 (runner and event log) is next. Known results: members are near-copies, so recall voting and even the ensemble itself add nothing yet. In the Part 2 pilot, replacing members added nothing beyond clearing old rows (C no better than H). See "Ensemble members" and "Pilot of the Step 3 variants" in `docs/ARCHITECTURE.md`.
 
 Seeds 0-7 are for tuning and 20-27 for validation. Report final results on seeds 100 and up only.
 

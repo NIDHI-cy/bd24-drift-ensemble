@@ -85,9 +85,20 @@ def test_feature_drift_actually_hurts_a_trained_model():
     assert after.gmean < 0.7
 
 
+def test_shift_moves_both_classes_after_start():
+    X, y = make_stream(1000, minority_ratio=0.1)
+    event = DriftEvent("abrupt", 400, features=(0, 1), shift=(0.5, 0, -2))
+    plain, _, _ = inject_drift(X, y, [DriftEvent("abrupt", 400, features=(0, 1))])
+    out, _, _ = inject_drift(X, y, [event])
+    assert np.array_equal(out[:400], X[:400])
+    for label in (0, 1):
+        moved = (out - plain)[400:][y[400:] == label]
+        np.testing.assert_allclose(moved.mean(axis=0), [0.5, 0, -2, 0, 0, 0, 0, 0], atol=1e-12)
+
+
 def test_drift_log_round_trip(tmp_path):
     log = [
-        DriftEvent("gradual", 5, 9, features=(0, 2)),
+        DriftEvent("gradual", 5, 9, features=(0, 2), shift=(1, 0.5)),
         DriftEvent("imbalance", 12, minority_ratio=0.1),
     ]
     save_drift_log(log, tmp_path / "drift_log.json")
@@ -102,6 +113,7 @@ def test_drift_log_round_trip(tmp_path):
         dict(kind="abrupt", start=5, features=(0,)),
         dict(kind="abrupt", start=5, features=(0, 0)),
         dict(kind="imbalance", start=5),
+        dict(kind="imbalance", start=5, minority_ratio=0.1, shift=(1,)),
     ],
 )
 def test_invalid_events_are_rejected(kwargs):

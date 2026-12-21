@@ -13,6 +13,10 @@ KINDS = ("abrupt", "gradual", "imbalance")
 class DriftEvent:
     """One drift, lasting from `start` until the end of the stream.
 
+    Permuting features moves only the minority class on the synthetic streams,
+    whose majority is the same noise in every column (minority-only drift). A
+    `shift` is added to every record, so it moves both classes.
+
     `end` is where the transition completes: equal to `start` except for
     gradual drift. An imbalance shift lasts until the next imbalance shift.
     """
@@ -22,11 +26,15 @@ class DriftEvent:
     end: int | None = None
     features: tuple[int, ...] = ()  # abrupt / gradual: columns to permute
     minority_ratio: float | None = None  # imbalance: new fraction of the minority
+    shift: tuple[float, ...] = ()  # abrupt / gradual: added to the first columns
 
     def __post_init__(self):
         if self.kind not in KINDS:
             raise ValueError(f"unknown drift kind {self.kind!r}, expected one of {KINDS}")
         object.__setattr__(self, "features", tuple(int(f) for f in self.features))
+        object.__setattr__(self, "shift", tuple(float(v) for v in self.shift))
+        if self.kind == "imbalance" and self.shift:
+            raise ValueError("imbalance drift cannot shift features")
         if self.end is None:
             object.__setattr__(self, "end", self.start)
         if self.kind == "gradual":
@@ -65,7 +73,7 @@ def inject_drift(
     X = X.copy()
     for event in events:
         if event.kind != "imbalance":
-            _permute_features(X, event, rng)
+            apply_concept(X, event, rng)
 
     keep = np.ones(n, dtype=bool)
     shifts = [e for e in events if e.kind == "imbalance"]
@@ -82,14 +90,17 @@ def inject_drift(
     return X[keep], y[keep], log
 
 
-def _permute_features(X, event, rng):
-    """Rotate the chosen columns by one place for every row in the new concept."""
+def apply_concept(X, event, rng=None):
+    """Change rows of X in place to the new concept: rotate the chosen columns
+    by one place, then add the shift. Only gradual drift needs `rng`."""
     rows = np.arange(event.start, len(X))
     if event.kind == "gradual":
         p_new = (rows - event.start) / (event.end - event.start)
         rows = rows[rng.random(len(rows)) < p_new]
     source = np.roll(event.features, -1)
     X[np.ix_(rows, event.features)] = X[np.ix_(rows, source)]
+    if event.shift:
+        X[rows, : len(event.shift)] += event.shift
 
 
 def _drop_to_ratio(keep, is_minority, event, stop, rng):

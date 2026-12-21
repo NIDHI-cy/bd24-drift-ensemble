@@ -10,12 +10,13 @@ class MemberRecalls:
 
     A class fades only when a sample of that class arrives, so the majority
     cannot dilute the minority. The Beta(1, 1) prior gives a new member 0.5.
+    `fading` is one number for all classes or one per class.
     """
 
-    def __init__(self, n_members: int, n_classes: int, fading: float = 0.99):
-        if not 0 < fading <= 1:
+    def __init__(self, n_members: int, n_classes: int, fading: float | tuple = 0.99):
+        self.fading = np.broadcast_to(np.asarray(fading, dtype=float), n_classes)
+        if not ((self.fading > 0) & (self.fading <= 1)).all():
             raise ValueError("fading must be in (0, 1]")
-        self.fading = fading
         self._hits = np.zeros((n_members, n_classes))
         self._seen = np.zeros((n_members, n_classes))
 
@@ -24,9 +25,21 @@ class MemberRecalls:
         for c in range(self._hits.shape[1]):
             hits = votes[:, y == c] == c
             k = hits.shape[1]
-            fade = self.fading ** np.arange(k - 1, -1, -1)
-            self._hits[:, c] = self._hits[:, c] * self.fading**k + hits @ fade
-            self._seen[:, c] = self._seen[:, c] * self.fading**k + fade.sum()
+            fade = self.fading[c] ** np.arange(k - 1, -1, -1)
+            self._hits[:, c] = self._hits[:, c] * self.fading[c] ** k + hits @ fade
+            self._seen[:, c] = self._seen[:, c] * self.fading[c] ** k + fade.sum()
+
+    def restart(self, members: list[int], strength: float) -> None:
+        """Give new members the survivors' average recall, worth `strength` records.
+
+        Their own results are then blended in as usual, so with few records the
+        average dominates and it fades away as they prove themselves. Without
+        survivors they start at the neutral 0.5.
+        """
+        survivors = np.delete(np.arange(len(self._hits)), members)
+        average = self.values[survivors].mean(axis=0) if len(survivors) else 0.5
+        self._seen[members] = strength
+        self._hits[members] = average * (strength + 2) - 1  # makes `values` exact
 
     @property
     def values(self) -> np.ndarray:
