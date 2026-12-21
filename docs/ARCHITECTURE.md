@@ -110,6 +110,25 @@ Core code supports any number of classes. Multi-class CIC-IDS2017 is an extensio
 
 **Main risk:** at 492 frauds, a segment between drift points may hold only 100 to 150. Fraud-side detection will be slow and noisy. Use few drift points (2 or 3), several seeds, and report the spread.
 
+### Drift severity and headroom
+
+Proposed severity levels, defined by the cosine between the old and new class direction and chosen before looking at any results: **mild** 0.70, **medium** 0.02, **severe** -0.88 (`SEVERITIES` in `bd24/eval/headroom.py`). Results are reported for all of them.
+
+Variant A (oversampling + recall voting, no replacement) already adapts by itself. Minority records until its G-mean on fresh probe data is back at 95% of the pre-drift level, mean over 8 seeds (`results/headroom.csv`; a gradual transition itself lasts 100 minority records):
+
+| Drift | Severity | 1% | 0.2% | 0.2%, 10-row buffer |
+|---|---|---|---|---|
+| Abrupt | Mild | 13 | 34 | 17 |
+| Abrupt | Medium | 22 | 71 | 23 |
+| Abrupt | Severe | 25 | 106 | 26 |
+| Gradual | Mild | 90 (3 of 8 never dropped) | 90 | 66 |
+| Gradual | Medium | 103 | 133 | 111 |
+| Gradual | Severe | 107 | 201 | 119 |
+
+- At 1%, abrupt drift leaves almost no room for replacement at any severity.
+- At 0.2%, most of the slow recovery comes from the 100-row minority buffer replaying old-concept rows, not from slow learning. The smaller buffer costs G-mean when there is no drift (0.827 against 0.844).
+- So a gain from replacement at 0.2% must be separated from the gain of simply discarding old buffer rows.
+
 ## 6. Methods compared
 
 | Method | Oversampling | Voting | Replacement | Updates |
