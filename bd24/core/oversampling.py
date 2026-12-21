@@ -1,5 +1,7 @@
 """Random oversampling of rare classes, for training data only."""
 
+import copy
+
 import numpy as np
 
 
@@ -41,6 +43,14 @@ class RecentRows:
     def rows(self, c: int) -> np.ndarray:
         """Stream rows of the records of class `c`."""
         return self._rows[c]
+
+    def limited(self, c: int, size: int) -> "RecentRows":
+        """A view that has only the latest `size` records of class `c`."""
+        view = copy.copy(self)
+        view._records, view._rows = list(self._records), list(self._rows)
+        if view._records[c] is not None:
+            view._records[c], view._rows[c] = view._records[c][-size:], view._rows[c][-size:]
+        return view
 
     def drop_before(self, row: int) -> None:
         """Forget every record from before `row`."""

@@ -1,7 +1,9 @@
 """The micro-batch loop shared by the local and Spark runners."""
 
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
+from time import perf_counter
 
 import numpy as np
 
@@ -30,6 +32,8 @@ class Config:
     recall_fading: float = 0.99  # memory of the voting weights
     metric_fading: float = 0.99  # memory of the reported metrics
     recent_capacity: int = 100  # latest minority rows kept
+    # (minority rows, learning rate) of each member; None = the same for all
+    member_mix: tuple[tuple[int, float], ...] | None = None
     majority_capacity: int = 5000  # latest majority rows kept, for warm starts only
     minority_label: int = 1
     seed: int = 0
@@ -38,6 +42,7 @@ class Config:
     detector: str | None = None  # "adwin" or "page_hinkley"
     on_alarm: str | None = None  # "clear" old rows, or clear and "replace" members
     replace_fraction: float = 0.3
+    max_lookback: int | None = 50  # minority records an estimated change may lie back
     cooldown: int = 30  # minority records, for detectors and for judging a replacement
     rank_fading: tuple[float, float] = (0.999, 0.9)  # majority, minority: recent G-mean
     prior_strength: float = 5  # minority records the survivors' average is worth
@@ -62,6 +67,13 @@ class Config:
             raise ValueError("warm starts need oversampling")
         if not 0 < self.replace_fraction <= 1 or self.prior_strength <= 0:
             raise ValueError("replace_fraction must be in (0, 1] and prior_strength positive")
+        if self.member_mix is not None:
+            if len(self.member_mix) != self.n_members:
+                raise ValueError("member_mix needs one entry per member")
+            if not all(0 < size <= self.recent_capacity for size, _ in self.member_mix):
+                raise ValueError("member_mix buffers must be in 1..recent_capacity")
+        if self.max_lookback is not None and self.max_lookback < 1:
+            raise ValueError("max_lookback must be None or at least 1")
 
 
 # Settings that define each method; everything else is shared between them.
@@ -73,6 +85,15 @@ METHODS = {
 }
 # Shows whether the ensemble is worth having at all; also fixes n_members.
 SINGLE_SGD = dict(n_members=1, voting="uniform")
+
+# Varied members, tried once in the Part 2 pilot. Fixed before the first run:
+# buffers of 100, 30 and 10 minority rows (4, 3 and 3 members), and learning
+# rates a factor of about 3 below and above the default (5 members each).
+MEMBER_MIX = (
+    (100, 0.003), (100, 0.003), (100, 0.03), (100, 0.03),
+    (30, 0.003), (30, 0.003), (30, 0.03),
+    (10, 0.003), (10, 0.03), (10, 0.03),
+)  # fmt: skip
 
 # Step 3 variants. F needs a TrueChangeTrigger, which lives outside the core.
 VARIANTS = {
@@ -104,13 +125,11 @@ class Pipeline:
     def __init__(self, config: Config, trigger=None):
         self.config = config
         self.events: list[dict] = []
+        self.batches: list[dict] = []  # one entry per processed batch
+        self._diagnosis_seconds = 0.0
         self.next_row = 0  # stream row of the next record
-        self.members = [
-            Member(
-                i, config.n_classes, config.learning_rate, config.seed, config.feature_fraction
-            )
-            for i in range(config.n_members)
-        ]
+        mix = config.member_mix or ((None, config.learning_rate),) * config.n_members
+        self.members = [self._new_member(i, *settings) for i, settings in enumerate(mix)]
         self.recalls = MemberRecalls(config.n_members, config.n_classes, config.recall_fading)
         self.metrics = PrequentialMetrics(config.n_classes, config.metric_fading)
         rare = (config.recent_capacity,) * (config.n_classes - 1)
@@ -134,10 +153,22 @@ class Pipeline:
         fading = [majority_fading] * config.n_classes
         fading[config.minority_label] = minority_fading
         self.ranking = MemberRecalls(config.n_members, config.n_classes, tuple(fading))
+        self._minority_rows = np.empty(0, dtype=np.int64)  # the latest, for max_lookback
         self._next_id = config.n_members
         self._new = set()  # ids of members that already learned the current batch
         self._comparison = None
         self._gmeans = deque(maxlen=1000)  # (last row, G-mean) of recent batches
+
+    def _new_member(self, member_id: int, recent_rows: int | None, rate: float) -> Member:
+        config = self.config
+        return Member(
+            member_id, config.n_classes, rate, config.seed, config.feature_fraction, recent_rows
+        )
+
+    def _recent_for(self, member: Member) -> RecentRows:
+        if member.recent_rows is None:
+            return self.recent
+        return self.recent.limited(self.config.minority_label, member.recent_rows)
 
     def warm_up(self, X: np.ndarray, y: np.ndarray) -> None:
         """Train without predicting or scoring."""
@@ -147,6 +178,7 @@ class Pipeline:
         """Predict, score, detect, update weights, replace, train: in this order."""
         if self.batch_index == 0:
             raise RuntimeError("call warm_up() before process()")
+        started, self._diagnosis_seconds = perf_counter(), 0.0
         votes = self.predict_members(X)
         predictions = self._combine(votes)
         gmean = self.metrics.update(y, predictions)
@@ -159,11 +191,22 @@ class Pipeline:
         self.recalls.update(votes, y)
         self.ranking.update(votes, y)
         self.policy.observe(y, predictions, self.config.minority_label)
-        if self._comparison and not self._comparison.update(votes, X, y):
-            self._comparison = None
+        if self._comparison:
+            with self._diagnosis():
+                if not self._comparison.update(votes, X, y):
+                    self._comparison = None
         self._learn(X, y, alarms, agreement)
         self._gmeans.append((int(rows[-1]), self.metrics.gmean))
+        seconds = perf_counter() - started - self._diagnosis_seconds
+        self.batches.append(dict(row=int(rows[0]), agreement=agreement, seconds=seconds))
         return BatchResult(predictions, gmean, self.metrics.recalls, agreement)
+
+    @contextmanager
+    def _diagnosis(self):
+        """Work done only for the log, which must not count as run time."""
+        started = perf_counter()
+        yield
+        self._diagnosis_seconds += perf_counter() - started
 
     def predict(self, X: np.ndarray) -> np.ndarray:
         """Ensemble predictions without changing any state."""
@@ -176,6 +219,9 @@ class Pipeline:
         rows = np.arange(self.next_row, self.next_row + len(y))
         self.recent.add(X, y, rows)
         self.next_row += len(y)
+        keep = self.config.max_lookback or 0
+        latest = self._minority_rows[-keep:] if keep else self._minority_rows[:0]
+        self._minority_rows = np.append(latest, rows[y == self.config.minority_label])
         for alarm in alarms:
             self._react(alarm)
         self._new = set(self._replace_if_due(agreement))
@@ -192,19 +238,31 @@ class Pipeline:
         else:
             self.train_members(X, y)
             if self._comparison:
-                for m in self._comparison.retired:
-                    self._train(m, X, y)
+                with self._diagnosis():
+                    for m in self._comparison.retired:
+                        self._train(m, X, y)
         self.batch_index += 1
 
     def _react(self, alarm):
-        self.events.append(dict(type="alarm") | asdict(alarm))
+        change_row = max(alarm.change_row, self._earliest_change(alarm.row))
+        self.events.append(dict(type="alarm") | asdict(alarm) | dict(used_change_row=change_row))
         # Alarms of any other kind, such as "ratio", are only logged.
         if alarm.kind != "error" or self.config.on_alarm is None:
             return
-        self.recent.drop_before(alarm.change_row)
+        self.recent.drop_before(change_row)
         if self.config.on_alarm == "replace":
-            before = [g for row, g in self._gmeans if row < alarm.change_row]
-            self.policy.alarm(alarm.change_row, alarm.row, before[-1] if before else np.nan)
+            before = [g for row, g in self._gmeans if row < change_row]
+            self.policy.alarm(change_row, alarm.row, before[-1] if before else np.nan)
+
+    def _earliest_change(self, alarm_row: int) -> int:
+        """Safety limit: an estimate far too early would keep old-concept rows.
+
+        At most `max_lookback` minority records, counted back from the alarm
+        and including its own row, are treated as new.
+        """
+        size = self.config.max_lookback
+        rows = self._minority_rows[self._minority_rows <= alarm_row]
+        return int(rows[-size]) if size and len(rows) >= size else 0
 
     def _replace_if_due(self, agreement) -> list[int]:
         """Replace the worst members if an order is due; return the new ids."""
@@ -223,18 +281,17 @@ class Pipeline:
         positions, tied = worst_members(scores, n, rng)
         positions = positions.tolist()
 
-        # everything before the change point was dropped when the alarm came
-        X = np.concatenate([self.recent.get(c) for c in range(config.n_classes)])
-        y = np.repeat(np.arange(config.n_classes), available)
         retired = [self.members[i] for i in positions]
-        for i in positions:
-            member = Member(
-                self._next_id, config.n_classes, config.learning_rate, config.seed,
-                config.feature_fraction,
-            )  # fmt: skip
+        for i, old in zip(positions, retired):
+            # a new member inherits the settings of the one it replaces
+            member = self._new_member(self._next_id, old.recent_rows, old.learning_rate)
             self._next_id += 1
+            # everything before the change point was dropped when the alarm came
+            recent = self._recent_for(member)
+            classes = [recent.get(c) for c in range(config.n_classes)]
+            X, y = np.concatenate(classes), np.repeat(range(config.n_classes), list(map(len, classes)))
             self.members[i] = member.warm_start(
-                X, y, self.recent, config.oversample_ratio, config.warm_start_records
+                X, y, recent, config.oversample_ratio, config.warm_start_records
             )
         self.recalls.restart(positions, config.prior_strength)
         self.ranking.restart(positions, config.prior_strength)
@@ -275,4 +332,6 @@ class Pipeline:
         ]
 
     def _train(self, member: Member, X: np.ndarray, y: np.ndarray) -> Member:
-        return member.train(X, y, self.batch_index, self.recent, self.config.oversample_ratio)
+        return member.train(
+            X, y, self.batch_index, self._recent_for(member), self.config.oversample_ratio
+        )

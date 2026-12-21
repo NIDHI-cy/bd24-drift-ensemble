@@ -166,3 +166,13 @@ def test_misuse_is_rejected():
         Config(voting="majority")
     with pytest.raises(ValueError):
         Config(feature_fraction=0)
+
+
+def test_every_processed_batch_is_logged():
+    X, y = make_stream(4000, minority_ratio=0.05)
+    p = Pipeline(Config(n_members=3))
+    p.warm_up(X[:1000], y[:1000])
+    agreements = [p.process(X[i : i + 1000], y[i : i + 1000]).agreement for i in (1000, 2000, 3000)]
+    assert [b["row"] for b in p.batches] == [1000, 2000, 3000]
+    assert [b["agreement"] for b in p.batches] == agreements
+    assert all(b["seconds"] > 0 for b in p.batches)

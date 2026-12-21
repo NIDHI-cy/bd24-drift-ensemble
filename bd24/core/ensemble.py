@@ -16,11 +16,14 @@ class Member:
         learning_rate: float,
         seed: int,
         feature_fraction: float = 1.0,
+        recent_rows: int | None = None,
     ):
         self.member_id = member_id
         self.n_classes = n_classes
         self.seed = seed
         self.feature_fraction = feature_fraction
+        self.learning_rate = learning_rate
+        self.recent_rows = recent_rows  # latest minority rows it may use; None = all kept
         self.features = None  # columns this member sees, chosen on first training
         # A constant rate keeps adapting for the whole stream; the scikit-learn
         # default decays, which would handicap the baselines after a drift.

@@ -33,14 +33,23 @@ STREAMS = {  # by minority ratio
     0.002: (("abrupt", "medium"), ("abrupt", "severe"), ("gradual", "severe"), *CONTROLS),
     0.01: (("abrupt", "severe"), *CONTROLS),
 }
+VARIED = ("V1", "V2", "V3", "V4")  # only run at 0.2%, without the imbalance shift
 PAIRS = (
     ("C", "A"), ("C", "H"), ("C", "S"), ("C", "A10"), ("H", "A"), ("H", "A10"), ("H", "S"),
-    ("F", "A"), ("C", "F"), ("C_k3", "C"), ("C_k10", "C"), ("C_k20", "C"),
+    ("F", "A"), ("C", "F"), ("C", "C_nolimit"), ("H", "H_nolimit"),
+    ("C_k3", "C_nolimit"), ("C_k10", "C_nolimit"), ("C_k20", "C_nolimit"),
+    ("V2", "V1"), ("V3", "V2"), ("V4", "V3"), ("V4", "H"), ("V4", "S"),
 )  # fmt: skip
 METRICS = {  # name -> digits shown
     "gmean_after": 4, "gmean_before": 4, "gmean_lowest": 4, "gmean_overall": 4,
-    "gmean_lost_vs_a": 0, "recovery_minority": 0,
+    "gmean_lost_vs_a": 0, "recovery_minority": 0, "agreement_after": 4,
 }  # fmt: skip
+
+
+def streams_for(name: str, ratio: float) -> tuple:
+    if name not in VARIED:
+        return STREAMS[ratio]
+    return tuple(s for s in STREAMS[ratio] if s[0] != "imbalance") if ratio == 0.002 else ()
 
 
 def spread(values, digits: int) -> str:
@@ -118,8 +127,9 @@ def main() -> None:
     if args.stage == "run":
         run_all(
             [
-                (FOLDER, name, ratio, seed, STREAMS[ratio])
+                (FOLDER, name, ratio, seed, streams_for(name, ratio))
                 for ratio, name, seed in product(sorted(ROWS), args.settings, TUNING_SEEDS)
+                if streams_for(name, ratio)
             ],
             args.workers,
         )

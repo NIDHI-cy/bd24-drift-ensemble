@@ -121,6 +121,7 @@ Settings were chosen on seeds 0-7 and checked on seeds 20-27, on variant A's err
 ### Replacement policy
 Implemented in `bd24/core/replacement.py` and `Pipeline._replace_if_due`.
 - **On an error alarm:** drop buffered rows from before the estimated change point, then replace the worst 3 of 10 by recent G-mean (minority recall fades at 0.9 per record, so it spans about 10). Exact ties are broken by a seeded random choice. Ratio alarms never replace members.
+- **Safety limit:** an estimated change point may lie at most 50 minority records back, counted from the alarm (`max_lookback`). It applies to clearing and warm starts in every variant that estimates the change point. Alarms log both the estimate and the row actually used.
 - **New members** get a new id, hence new random draws. They train on post-change records only, repeating oversampled passes up to 10,000 records, the size of the initial warm-up. The current batch is part of these records, so they skip its normal training step.
 - **Fallback:** with fewer than 5 minority records after the change point, replacement waits for a later batch.
 - **Repeat rule:** if, 30 minority records after a replacement, G-mean is still below 90% of its level before the change, replace another 3, once per alarm (`still_low`, `max_repeats`).
@@ -220,6 +221,18 @@ Tuning seeds 0-7 only, so these are **not final results** (`bd24/eval/pilot.py`,
 - New members are at best slightly better than the ones they replace and often worse, since they learn from few minority records. The three worst are barely distinguishable: the 3rd and 4th worst usually differ by about 0.0001 in score.
 - One badly dated change point at 1% (90 minority records too early) produced new members with zero G-mean at first.
 - False alarms cost C at most 0.0017 G-mean on no-drift and imbalance-shift streams.
+
+### Varied members (one attempt)
+
+The mix was written down before the first run and is not tuned. Buffer of latest minority rows / learning rate, by member:
+
+| 0, 1 | 2, 3 | 4, 5 | 6 | 7 | 8, 9 |
+|---|---|---|---|---|---|
+| 100 / 0.003 | 100 / 0.03 | 30 / 0.003 | 30 / 0.03 | 10 / 0.003 | 10 / 0.03 |
+
+The two rates lie a factor of about 3 below and above the default of 0.01. A new member inherits the settings of the one it replaces. V1: uniform voting, no detector. V2: V1 + recall voting. V3: V2 + clearing old rows on an alarm. V4: V3 + replacing the worst 3.
+
+V4 joins the final experiments only if, on seeds 0-7, (1) its mean G-mean after the drift beats H's on at least 7 of 8 seeds, on at least 2 of the 3 drift streams at 0.2%, and (2) its pre-drift G-mean is at most 0.003 below H's.
 
 ## 7. Metrics
 

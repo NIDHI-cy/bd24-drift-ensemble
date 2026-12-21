@@ -7,7 +7,7 @@ import pytest
 
 from bd24.core.detectors import Alarm
 from bd24.core.oversampling import RecentRows
-from bd24.core.pipeline import VARIANTS, Config, Pipeline
+from bd24.core.pipeline import MEMBER_MIX, VARIANTS, Config, Pipeline
 from bd24.core.replacement import ReplacementPolicy, worst_members
 from bd24.core.voting import MemberRecalls
 from bd24.data.drift import DriftEvent, inject_drift
@@ -315,3 +315,66 @@ def test_signed_change_error_counts_lost_or_kept_minority_records():
     assert signed_minority(minority, 48, 50) == 0  # dated at the first new record: none lost
     assert signed_minority(minority, 50, 56) == 2
     assert signed_minority(minority, 50, 45) == -1
+
+
+@pytest.mark.parametrize("max_lookback, expected", [(5, "limited"), (None, "estimate"), (10**6, "estimate")])
+def test_change_point_is_limited_to_the_latest_minority_records(max_lookback, expected):
+    X, y = make_stream(4000, minority_ratio=0.05, seed=0)
+    alarm_row, estimate = 3500, 1200
+    trigger = Scripted({alarm_row: ("error", estimate)})
+    p = Pipeline(Config(**VARIANTS["C"] | dict(max_lookback=max_lookback)), trigger=trigger)
+    p.warm_up(X[:1000], y[:1000])
+    for i in range(1000, 4000, 1000):
+        p.process(X[i : i + 1000], y[i : i + 1000])
+
+    minority = np.flatnonzero(y == 1)
+    fifth_last = minority[minority <= alarm_row][-5]
+    used = fifth_last if expected == "limited" else estimate
+    alarm = next(e for e in p.events if e["type"] == "alarm")
+    replacement = next(e for e in p.events if e["type"] == "replacement")
+    assert (alarm["change_row"], alarm["used_change_row"]) == (estimate, used)
+    assert replacement["change_row"] == used
+    assert p.recent.rows(0).min() >= used and p.recent.rows(1).min() >= used
+
+
+def test_limit_never_moves_a_recent_change_point():
+    X, y = make_stream(4000, minority_ratio=0.05, seed=0)
+    trigger = Scripted({3500: ("error", 3400)})
+    p = Pipeline(Config(**VARIANTS["H"]), trigger=trigger)
+    p.warm_up(X[:3000], y[:3000])
+    p.process(X[3000:], y[3000:])
+    assert p.events[0]["used_change_row"] == 3400
+
+
+def test_new_members_inherit_the_settings_of_those_they_replace():
+    X, y = make_stream(4000, minority_ratio=0.05, seed=0)
+    trigger = Scripted({3500: ("error", 2500)})
+    config = Config(**VARIANTS["C"] | dict(member_mix=MEMBER_MIX))
+    p = Pipeline(config, trigger=trigger)
+    p.warm_up(X[:3000], y[:3000])
+    p.process(X[3000:], y[3000:])
+    assert sum(e["type"] == "replacement" for e in p.events) == 1
+    assert [(m.recent_rows, m.learning_rate) for m in p.members] == list(MEMBER_MIX)
+    assert sum(m.member_id >= 10 for m in p.members) == 3
+
+
+def test_a_uniform_mix_equals_no_mix():
+    X, y = make_stream(6000, minority_ratio=0.002, seed=1)  # many batches use the buffer
+    results = []
+    for mix in (None, ((100, 0.01),) * 10):
+        p = Pipeline(Config(**VARIANTS["A"] | dict(member_mix=mix)))
+        p.warm_up(X[:2000], y[:2000])
+        results.append(
+            [p.process(X[i : i + 200], y[i : i + 200]).predictions for i in range(2000, 6000, 200)]
+        )
+    assert np.array_equal(*results)
+
+
+def test_member_buffer_limits_only_the_minority():
+    recent = RecentRows(2, (50, 20))
+    y = np.tile([0, 0, 1], 30)
+    recent.add(np.arange(90.0)[:, None], y)
+    view = recent.limited(1, 10)
+    assert view.rows(1).tolist() == recent.rows(1)[-10:].tolist()
+    assert np.array_equal(view.get(1), recent.get(1)[-10:])
+    assert len(view.get(0)) == 50 and len(recent.get(1)) == 20  # the original is unchanged

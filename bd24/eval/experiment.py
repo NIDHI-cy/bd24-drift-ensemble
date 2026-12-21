@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 from scipy import stats
 
-from bd24.core.pipeline import VARIANTS, Config
+from bd24.core.pipeline import MEMBER_MIX, VARIANTS, Config
 from bd24.data.drift import DriftEvent, inject_drift
 from bd24.eval.detection import HORIZON, LOSS, NEW_RATIO, STEADY_ROWS
 from bd24.eval.headroom import (
@@ -40,7 +40,20 @@ DATA = Path(os.environ.get("BD24_DATA", Path.home() / "bd24-data"))
 Stream = tuple[float, str, str]  # minority ratio, drift, severity
 
 # Settings under test: the variants, and changes to them that were tried out.
-SETTINGS = VARIANTS | {f"C_k{k}": VARIANTS["C"] | dict(prior_strength=k) for k in (3, 10, 20)}
+NO_LIMIT = dict(max_lookback=None)
+VARIED = dict(member_mix=MEMBER_MIX)
+SETTINGS = (
+    VARIANTS
+    | {f"{v}_nolimit": VARIANTS[v] | NO_LIMIT for v in ("C", "H", "S")}
+    # k was compared before the look-back limit existed, against C_nolimit
+    | {f"C_k{k}": VARIANTS["C"] | NO_LIMIT | dict(prior_strength=k) for k in (3, 10, 20)}
+    | {
+        "V1": VARIED | dict(voting="uniform"),
+        "V2": VARIED | dict(voting="recall"),
+        "V3": VARIED | dict(voting="recall", on_alarm="clear", detector="adwin"),
+        "V4": VARIED | dict(voting="recall", on_alarm="replace", detector="adwin"),
+    }
+)
 
 
 def is_drift(kind: str) -> bool:
@@ -88,7 +101,7 @@ def finish(base, name, X, y, drift, X_new, kind) -> dict:
     minority = np.flatnonzero(y == 1)
     return dict(
         start=drift.start, end=drift.end, probe=probe[::BATCH],  # constant within a batch
-        minority_rows=minority, minority_hits=predictions[minority] == 1, events=model.events,
+        minority_rows=minority, minority_hits=predictions[minority] == 1, events=model.events, batches=model.batches,
     )  # fmt: skip
 
 
@@ -151,11 +164,19 @@ def score(record: dict, baseline: float) -> dict:
         gmean_lost_vs_a=gmean_lost(probe, start, window, span, baseline=baseline),
         recovery_status=recovery.status,
         recovery_minority=int(((minority >= start) & (minority < until)).sum()) if recovered else None,
+        agreement_before=agreement_in(record, start - span, start),
+        agreement_after=agreement_in(record, start, start + window),
         error_alarms=len(alarms),
         false_alarms=sum(not is_hit(record, e["row"]) for e in alarms),
         replacements=len(done),
         training_skipped=sum(e["type"] == "training_skipped" for e in events),
     )  # fmt: skip
+
+
+def agreement_in(record: dict, first: int, last: int) -> float | None:
+    """Mean pairwise member agreement over the batches in these rows."""
+    values = [b["agreement"] for b in record.get("batches", ()) if first <= b["row"] < last]
+    return float(np.mean(values)) if values and not np.isnan(values).all() else None
 
 
 def is_hit(record: dict, alarm_row: int) -> bool:
