@@ -1,6 +1,6 @@
 # BD-24 Architecture
 
-Status: steps 1 and 2 of the build order are done, and step 3 up to member replacement (Part 2); the rest is planned. Numbers marked (default) are starting values to tune on the warm-up segment, not results.
+Status: steps 1 and 2 of the build order are done, and step 3 except its final experiments; the rest is planned. Numbers marked (default) are starting values to tune on the warm-up segment, not results.
 
 ## 1. Main idea
 
@@ -74,7 +74,7 @@ State (models, recalls, detectors, buffer) is held on the driver. It is small, a
 ### Class-weighted voting
 For member *m* and class *c*, keep a recall `r[m,c]` with exponential fading, updated only when a true sample of class *c* arrives, so the majority cannot dilute it. A Beta(1,1) prior gives the first members a neutral 0.5.
 
-A **replacement member** starts at the survivors' average recall, counted as *k* records of each class, and its own results are then blended in. *k* = 3, 5, 10 and 20 were compared for variant C on seeds 0-7: mean lost G-mean differed by less than 0.1%, so *k* does not matter here and stays at 5.
+A **replacement member** starts at the survivors' average recall, counted as *k* records of each class, and its own results are then blended in. *k* = 3, 5, 10 and 20 were compared for variant C on seeds 0-7: mean G-mean after the drift differed by at most 0.0007, and no value beat 5 on average by more than 0.00005, so it stays at 5.
 
 ```
 score(c) = sum over m of r[m,c] * [member m predicts c]
@@ -206,21 +206,21 @@ Step 3 variants, all with 1,000-row batches, 1:1 oversampling and a 100-row mino
 
 ### Pilot of the Step 3 variants
 
-Tuning seeds 0-7 only, so these are **not final results** (`bd24/eval/pilot.py`, `results/part2_*.csv`). Lost G-mean over 200 minority records' worth of rows after the drift, on fresh probe records; mean paired difference, negative is better for the first variant:
+Tuning seeds 0-7 only, so these are **not final results** (`bd24/eval/pilot.py`, `results/part2_*.csv`). Mean paired difference in the primary metric, G-mean after the drift, and seeds won out of 8. Positive is better for the first variant. All variants include the look-back limit.
 
-| Stream | A loses | H-A | C-A | C-H | C-S | C-A10 |
-|---|---|---|---|---|---|---|
-| 0.2% abrupt medium | 4620 | -1145 | -1119 | +25 | -299 | +679 |
-| 0.2% abrupt severe | 9928 | -4679 | -4683 | -4 | +54 | +1453 |
-| 0.2% gradual severe | 19139 | -1247 | -934 | +313 | +621 | +1612 |
-| 1% abrupt severe | 1170 | 0 | -2 | -2 | +90 | -2 |
+| Stream | A | H-A | C-A | C-H | C-S | C-A10 | H-A10 | H-S |
+|---|---|---|---|---|---|---|---|---|
+| 0.2% abrupt medium | 0.812 | +0.0131 (7) | +0.0125 (7) | -0.0006 (0) | +0.0044 (7) | +0.0102 (8) | +0.0108 (8) | +0.0050 (7) |
+| 0.2% abrupt severe | 0.757 | +0.0502 (8) | +0.0501 (8) | -0.0002 (3) | +0.0006 (3) | +0.0029 (5) | +0.0031 (4) | +0.0008 (3) |
+| 0.2% gradual severe | 0.658 | +0.0141 (6) | +0.0106 (5) | -0.0035 (0) | -0.0056 (2) | -0.0005 (4) | +0.0030 (5) | -0.0021 (4) |
+| 1% abrupt severe | 0.834 | 0 | +0.0001 (5) | +0.0001 (5) | -0.0053 (0) | +0.0001 (5) | 0 | -0.0054 (0) |
 
-- **The gain at 0.2% comes from dropping old rows, not from replacing members.** C equals H within noise under severe abrupt drift and at 1%, is slightly worse on 7 of 8 seeds under medium drift, and worse on all 8 under gradual drift.
-- At 1% nothing helps: A recovers in 25 minority records and new batches bring enough minority rows.
-- A10 loses less because its own pre-drift level is 0.015 lower. Its mean G-mean over the same window is lower than C's under medium drift and about equal under severe drift.
+- **The gain at 0.2% comes from dropping old rows, not from replacing members.** C never beats H by more than 0.0001 on average, and loses to it on all 8 seeds under medium and gradual drift.
+- At 1% nothing beats A except S, a single model that is replaced entirely.
+- A10 is worse than C under medium drift and about equal under severe drift. Before the drift it is 0.015 lower. The first version of this table used G-mean lost against each variant's own pre-drift level, which made A10 look better than C.
 - New members are at best slightly better than the ones they replace and often worse, since they learn from few minority records. The three worst are barely distinguishable: the 3rd and 4th worst usually differ by about 0.0001 in score.
-- One badly dated change point at 1% (90 minority records too early) produced new members with zero G-mean at first.
-- False alarms cost C at most 0.0017 G-mean on no-drift and imbalance-shift streams.
+- False alarms cost C at most 0.0017 G-mean over a whole no-drift stream.
+- **Look-back limit:** it took effect on 2 of C's 90 error alarms, both at 1%, seed 7. New members after the worst of them started at G-mean 0.39 to 0.48 instead of 0, still far below the survivors' 0.81. Mean effect on C: 0 on five streams, and -0.0005 on the 1% imbalance shift, where it dropped useful rows.
 
 ### Varied members (one attempt)
 
@@ -234,14 +234,26 @@ The two rates lie a factor of about 3 below and above the default of 0.01. A new
 
 V4 joins the final experiments only if, on seeds 0-7, (1) its mean G-mean after the drift beats H's on at least 7 of 8 seeds, on at least 2 of the 3 drift streams at 0.2%, and (2) its pre-drift G-mean is at most 0.003 below H's.
 
+**Result: rejected on both conditions.** V4 wins on 0 of 8 seeds on every stream, and its pre-drift G-mean is 0.052 below H's. Differences in the primary metric (seeds won):
+
+| Stream | V2-V1 (voting) | V3-V2 (clearing) | V4-V3 (replacement) | V4-H | V4-S | Agreement V4 / H |
+|---|---|---|---|---|---|---|
+| Abrupt medium | -0.0003 (0) | +0.0011 (5) | -0.0020 (1) | -0.0427 (0) | -0.0377 (0) | 97.9% / 99.8% |
+| Abrupt severe | -0.0037 (0) | +0.0136 (5) | -0.0008 (3) | -0.0390 (0) | -0.0383 (0) | 97.7% / 99.7% |
+| Gradual severe | -0.0127 (0) | +0.0033 (4) | -0.0010 (4) | -0.0534 (0) | -0.0555 (0) | 96.0% / 99.5% |
+| No drift | 0.0000 (0) | -0.0009 (3) | -0.0008 (0) | -0.0464 (0) | -0.0413 (0) | 98.3% / 99.8% |
+
+Members did become more varied, but the ensemble got worse, even without drift. Recall voting lowered G-mean after every drift, on all 8 seeds. Replacement again added nothing.
+
 ## 7. Metrics
 
 | Metric | Definition |
 |---|---|
 | Prequential G-mean | Geometric mean of per-class faded recalls, predict-then-train |
 | Minority recall | Faded recall of the minority class |
-| Recovery time | Records from drift start until G-mean, having first fallen below 95% (default) of its pre-drift average, is back above it for a set number of consecutive records. Other outcomes are reported by name: "no drop", "not recovered", or "no baseline" (G-mean was already 0 before the drift) |
-| Lost G-mean | Sum of (pre-drift mean - G-mean), floored at 0, over a fixed number of rows after the drift. Reported with pre-drift G-mean |
+| Recovery time | Records from drift start until G-mean, having first fallen below 95% (default) of its pre-drift average, is back above it for a set number of consecutive records. In comparisons, every variant uses A's pre-drift average on the same seed. Other outcomes are reported by name: "no drop", "not recovered", or "no baseline" (G-mean was already 0 before the drift) |
+| **G-mean after the drift (primary)** | Mean raw G-mean over the 200 minority records' worth of rows after the drift (100,000 rows at 0.2%, 20,000 at 1%), on fresh probe records. Reported with pre-drift, lowest and whole-stream G-mean. Under severe abrupt drift the lowest G-mean is 0 for every variant |
+| Lost G-mean | Sum of (variant A's pre-drift mean on the same seed - G-mean), floored at 0, over the same rows |
 | Detection delay, false alarms | From comparing detector events with `drift_log.json` |
 | Throughput | Records per second, Spark runner only |
 | Micro-batch latency | Median and p95 processing time, with per-stage breakdown, Spark runner only |
