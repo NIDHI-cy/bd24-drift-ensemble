@@ -42,6 +42,7 @@ class Member:
         batch_index: int,
         recent: RecentRows,
         oversample_ratio: float | None,
+        fixed_copies: tuple[int, float] | None = None,
     ) -> "Member":
         """Update on one batch, oversampling it first unless the ratio is None.
 
@@ -52,7 +53,9 @@ class Member:
             self.features = self._choose_features(X.shape[1])
         rng = np.random.default_rng([self.seed, self.member_id, batch_index])
         if oversample_ratio is not None:
-            X, y = random_oversample(X, y, rng, recent, self.n_classes, oversample_ratio)
+            X, y = random_oversample(
+                X, y, rng, recent, self.n_classes, oversample_ratio, fixed_copies
+            )
         self._fit(X, y, rng)
         return self
 

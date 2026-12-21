@@ -62,7 +62,7 @@ Design, component definitions and build order are in `docs/ARCHITECTURE.md`. Rea
 
 ## Status
 
-Build steps 1 (synthetic stream, drift injection, metrics, recovery time) and 2 (ensemble, voting, oversampling, local runner) are done. Step 3 (drift detectors and member replacement) is in progress on branch `step-3-drift-replacement`; Parts 0, 1 (detectors) and 2 (member replacement) are done; Part 3 (runner and event log) is next. Known results: members are near-copies, so recall voting and even the ensemble itself add nothing yet. In the Part 2 pilot, replacing members added nothing beyond clearing old rows (C no better than H). See "Ensemble members" and "Pilot of the Step 3 variants" in `docs/ARCHITECTURE.md`.
+Build steps 1 (synthetic stream, drift injection, metrics, recovery time) and 2 (ensemble, voting, oversampling, local runner) are done. Step 3 (drift detectors and member replacement) is in progress on branch `step-3-drift-replacement`; Parts 0 to 3 (detectors, member replacement, runner and event log) are done. Next are the final runs on seeds 100-114, only after the user approves `docs/ANALYSIS_PLAN.md`; after that, change nothing the plan covers. Known results: members are near-copies, so recall voting and even the ensemble itself add nothing yet. In the Part 2 pilot, replacing members added nothing beyond clearing old rows (C no better than H), and one mix of varied members (V1-V4) was tried and rejected; do not try a second. See "Ensemble members" and "Pilot of the Step 3 variants" in `docs/ARCHITECTURE.md`.
 
 Seeds 0-7 are for tuning and 20-27 for validation. Report final results on seeds 100 and up only.
 
@@ -72,4 +72,5 @@ Large intermediate files go to `BD24_DATA` (default `~/bd24-data`), outside OneD
 
 - Install: `python -m pip install -e ".[dev]"` (Python 3.10)
 - Test: `python -m pytest -q`; test files are independent, so they can be run in parallel
-- Compare methods on a synthetic stream: `python -m bd24.runners.local`
+- Compare methods on a synthetic stream: `python -m bd24.runners.local` (`--methods C H --out DIR` also writes `events.json`)
+- Final experiments: `python -m bd24.eval.final rehearse` (tuning seeds); `run --confirm` uses the final seeds, once

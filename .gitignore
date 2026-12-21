@@ -17,3 +17,6 @@ checkpoints/
 # Local settings
 .env
 .claude/settings.local.json
+
+# Rehearsals of the final experiments, not results
+results/rehearsal_*

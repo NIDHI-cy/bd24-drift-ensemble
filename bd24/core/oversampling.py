@@ -71,12 +71,17 @@ def random_oversample(
     recent: RecentRows,
     n_classes: int = 2,
     ratio: float = 1.0,
+    fixed_copies: tuple[int, float] | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Duplicate rows until every class has `ratio` times the largest class.
 
     Duplicates are drawn with replacement from the batch, or from `recent` when
     the batch has no row of that class. A class found in neither is skipped.
     Original rows are always kept; the result is not shuffled.
+
+    `fixed_copies` = (class, copies) instead repeats the batch's own rows of that
+    class a fixed number of times on average, however many there are (variant G).
+    Batches without the class still draw on `recent`, up to `ratio`.
     """
     if not 0 < ratio <= 1:
         raise ValueError("ratio must be in (0, 1]")
@@ -85,6 +90,8 @@ def random_oversample(
     X_parts, y_parts = [X], [y]
     for c in range(n_classes):
         missing = target - counts[c]
+        if fixed_copies and c == fixed_copies[0] and counts[c]:
+            missing = round((fixed_copies[1] - 1) * counts[c])
         pool = X[y == c] if counts[c] else recent.get(c)
         if missing > 0 and pool is not None:
             X_parts.append(pool[rng.integers(len(pool), size=missing)])

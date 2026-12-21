@@ -11,6 +11,7 @@ its own pre-drift level would favour variants that start lower.
 
 import copy
 import csv
+import json
 import os
 import pickle
 from collections.abc import Iterable
@@ -22,11 +23,13 @@ from scipy import stats
 
 from bd24.core.pipeline import MEMBER_MIX, VARIANTS, Config
 from bd24.data.drift import DriftEvent, inject_drift
+from bd24.core.metrics import PrequentialMetrics
 from bd24.eval.detection import HORIZON, LOSS, NEW_RATIO, STEADY_ROWS
 from bd24.eval.headroom import (
     BATCH,
     HOLD,
     ROWS,
+    WARMUP,
     WINDOW,
     add_drift,
     affects,
@@ -35,6 +38,7 @@ from bd24.eval.headroom import (
 )
 from bd24.eval.recovery import gmean_levels, gmean_lost, recovery_time
 from bd24.eval.reference import TrueChangeTrigger
+from bd24.runners.local import save_events
 
 DATA = Path(os.environ.get("BD24_DATA", Path.home() / "bd24-data"))
 Stream = tuple[float, str, str]  # minority ratio, drift, severity
@@ -56,6 +60,17 @@ SETTINGS = (
 )
 
 
+# Interval and lag of variant E, matched to C on the tuning seeds (bd24.eval.final)
+SCHEDULE_FILE = Path("configs/fixed_interval.json")
+
+
+def settings_for(name: str, ratio: float) -> dict:
+    if name != "E":
+        return SETTINGS[name]
+    schedule = json.loads(SCHEDULE_FILE.read_text())[str(ratio)]
+    return SETTINGS[name] | dict(fixed_schedule=(schedule["interval"], schedule["lag"]))
+
+
 def is_drift(kind: str) -> bool:
     return kind in ("abrupt", "gradual")
 
@@ -63,7 +78,7 @@ def is_drift(kind: str) -> bool:
 def run_task(task: tuple[Path, str, float, int, tuple[tuple[str, str], ...]]) -> None:
     """One variant and seed on several streams, sharing the part before the drift."""
     folder, name, ratio, seed, streams = task
-    config = Config(seed=seed, **SETTINGS[name])
+    config = Config(seed=seed, **settings_for(name, ratio))
     records = []
     short = [s for s in streams if s[0] != "none" or ROWS[ratio] == STEADY_ROWS]
     base = run_until_drift(ratio, config, seed) if short else None
@@ -85,7 +100,13 @@ def run_task(task: tuple[Path, str, float, int, tuple[tuple[str, str], ...]]) ->
             | finish(base, name, X, y, drift, base.X_probe if X_new is None else X_new, kind)
         )
     folder.mkdir(parents=True, exist_ok=True)
-    result_file(folder, name, ratio, seed).write_bytes(pickle.dumps(records))
+    path = result_file(folder, name, ratio, seed)
+    path.write_bytes(pickle.dumps(records))
+    for r in records:
+        about = {k: r[k] for k in ("variant", "minority_ratio", "drift", "severity", "seed")}
+        about |= dict(true_start=r["start"] if is_drift(r["drift"]) else None, batch_size=BATCH)
+        stream = f"{r['drift']}_{r['severity']}".removesuffix("_-")
+        save_events(folder / "events" / path.stem / stream / "events.json", r["events"], **about)
 
 
 def finish(base, name, X, y, drift, X_new, kind) -> dict:
@@ -99,8 +120,10 @@ def finish(base, name, X, y, drift, X_new, kind) -> dict:
     probes = (base.X_probe, X_new, base.y_probe)
     probe = after_drift(model, True, X, y, drift, probes, predictions, probe)["probe"]
     minority = np.flatnonzero(y == 1)
+    prequential = PrequentialMetrics().update(y[WARMUP:], predictions[WARMUP:])
     return dict(
-        start=drift.start, end=drift.end, probe=probe[::BATCH],  # constant within a batch
+        prequential=np.append(np.full(WARMUP, np.nan), prequential)[BATCH - 1 :: BATCH],
+        rows=len(y), start=drift.start, end=drift.end, probe=probe[::BATCH],  # constant within a batch
         minority_rows=minority, minority_hits=predictions[minority] == 1, events=model.events, batches=model.batches,
     )  # fmt: skip
 
@@ -122,7 +145,9 @@ def load(folder: Path, names: Iterable[str], seeds: Iterable[int]) -> list[dict]
         for ratio in ROWS:
             files = [result_file(folder, name, ratio, seed) for seed in seeds]
             if any(f.exists() for f in files):
-                records += [r for f in files for r in pickle.loads(f.read_bytes())]
+                # the file name decides: runs made before a setting changed were renamed
+                loaded = [r for f in files for r in pickle.loads(f.read_bytes())]
+                records += [r | dict(variant=name) for r in loaded]
     return records
 
 
@@ -142,8 +167,10 @@ def score_all(records: list[dict]) -> list[dict]:
 
 def score(record: dict, baseline: float) -> dict:
     ratio, start, minority = record["minority_ratio"], record["start"], record["minority_rows"]
-    probe = np.repeat(record["probe"], BATCH)
-    span, window = round(WINDOW / ratio), round(LOSS / ratio)
+    probe = np.repeat(record["probe"], BATCH)[: record.get("rows")]
+    span = round(WINDOW / ratio)
+    # an imbalance shift from 0.2% to 1% drops majority rows, so less may be left
+    window = min(round(LOSS / ratio), len(probe) - start)
     levels = gmean_levels(probe, start, window, span)
     recovery = recovery_time(
         probe, start, baseline_window=span, threshold=0.95, hold=round(HOLD / ratio),
@@ -155,6 +182,15 @@ def score(record: dict, baseline: float) -> dict:
     alarms = [e for e in events if e["type"] == "alarm" and e["kind"] == "error"]
     done = [e for e in events if e["type"] == "replacement"]
     names = {k: record[k] for k in ("variant", "minority_ratio", "drift", "severity", "seed")}
+    hits = [e["row"] for e in alarms if is_hit(record, e["row"])]
+    after = (minority >= start) & (minority < start + window)
+    if "prequential" in record:
+        names |= dict(
+            prequential_gmean=float(np.nanmean(record["prequential"])),
+            minority_recall=float(record["minority_hits"][minority >= WARMUP].mean()),
+            minority_recall_after=float(record["minority_hits"][after].mean()),
+            runtime_seconds=sum(b["seconds"] for b in record["batches"]),
+        )
     return names | dict(
         affects=affects(record["severity"]),
         gmean_after=levels["after"],
@@ -166,6 +202,9 @@ def score(record: dict, baseline: float) -> dict:
         recovery_minority=int(((minority >= start) & (minority < until)).sum()) if recovered else None,
         agreement_before=agreement_in(record, start - span, start),
         agreement_after=agreement_in(record, start, start + window),
+        detected=bool(hits) if is_drift(record["drift"]) else None,
+        delay_rows=hits[0] - start if hits else None,
+        delay_minority=int(((minority >= start) & (minority <= hits[0])).sum()) if hits else None,
         error_alarms=len(alarms),
         false_alarms=sum(not is_hit(record, e["row"]) for e in alarms),
         replacements=len(done),
@@ -244,7 +283,12 @@ def paired(rows: list[dict], first: str, second: str, stream: Stream, metric: st
         if stream_of(r) == stream and r["variant"] in values and r[metric] is not None:
             values[r["variant"]][r["seed"]] = r[metric]
     a, b = values[first], values[second]
-    d = np.array([a[s] - b[s] for s in sorted(set(a) & set(b))])
+    return interval([a[s] - b[s] for s in sorted(set(a) & set(b))])
+
+
+def interval(differences: list[float]) -> dict:
+    """Mean, spread and 95% t interval of per-seed differences, and seeds won."""
+    d = np.array(differences, dtype=float)
     if len(d) < 2:
         return dict(n=len(d), differences=d.tolist())
     half = stats.t.ppf(0.975, len(d) - 1) * d.std(ddof=1) / np.sqrt(len(d))

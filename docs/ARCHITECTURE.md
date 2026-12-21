@@ -46,6 +46,10 @@ The order matters: scoring always uses state from before the batch.
 7. **Train**: each other member randomly oversamples the batch, then does an incremental update. *(Spark: batch is broadcast, one task per member.)*
 8. **Log** metrics, events and stage timings.
 
+**Assumption:** labels arrive immediately, with their records. In practice fraud labels can take weeks, which would delay detection and recovery.
+
+`save_events` in `bd24/runners/local.py` writes `events.json`: every alarm (row, detector, class, estimated and used change point), every replacement (alarm row, row where it takes effect, detector, class, members replaced and their scores, new members, agreement before and after), skipped training, and duplication changes in variant G.
+
 State (models, recalls, detectors, buffer) is held on the driver. It is small, and detectors need strictly ordered input.
 
 ## 4. Core components
@@ -198,9 +202,9 @@ Step 3 variants, all with 1,000-row batches, 1:1 oversampling and a 100-row mino
 | B | ADWIN: clear old rows, replace 3 of 10 | Uniform |
 | C (full method) | ADWIN: clear old rows, replace 3 of 10 | Recall |
 | D | Page-Hinkley: clear old rows, replace 3 of 10 | Recall |
-| E | Fixed interval, as many replacements as C; change point set back by C's average lag on the tuning seeds | Recall |
+| E | Fixed interval with a random start; interval and change-point lag match C's average on the drift streams of seeds 0-7 (`configs/fixed_interval.json`); no repeats | Recall |
 | F (true-change-point reference) | 10 minority records after the true change: clear old rows, replace 3 of 10. Not an upper bound | Recall |
-| G | As C, with ratio-based duplication updated on ratio alarms | Recall |
+| G | As C, but each minority row of a batch is repeated a fixed number of times: (1 - r) / r for the minority ratio r of the warm-up, updated on ratio alarms. Warm starts, and batches without minority rows, stay 1:1 | Recall |
 | H | ADWIN: clear old rows only | Recall |
 | S | One SGD model; ADWIN: clear old rows, replace the model | n/a |
 
@@ -277,12 +281,12 @@ bd24/
   data/        synthetic.py  prepare.py  drift.py
   baselines/   kdtree.py
   runners/     local.py  spark.py  producer.py
-  eval/        recovery.py  headroom.py  detection.py  reference.py  pilot.py
-               compare.py  plots.py
+  eval/        recovery.py  headroom.py  detection.py  reference.py
+               experiment.py  pilot.py  final.py
 configs/       one YAML per experiment
 docker/        Dockerfile  compose.yaml
 tests/
-docs/
+docs/          ARCHITECTURE.md  ANALYSIS_PLAN.md
 ```
 
 ## 10. Build order

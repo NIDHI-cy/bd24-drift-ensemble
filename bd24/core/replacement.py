@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from bd24.core.detectors import Alarm
 from bd24.core.voting import pairwise_agreement
 
 
@@ -88,6 +89,38 @@ class ReplacementPolicy:
         self._watched = order
         self._seen = np.zeros(n_classes)
         self._hits = np.zeros(n_classes)
+
+
+class FixedInterval:
+    """Alarms on a schedule, without looking at the errors (variant E).
+
+    The first alarm comes after a random part of one interval, drawn from the
+    seed, so the schedule cannot line up with a drift by design. Each alarm
+    dates the change `lag` rows back.
+    """
+
+    def __init__(self, interval: int, lag: int, seed: int, minority_label: int = 1):
+        if interval < 1 or lag < 0:
+            raise ValueError("interval must be at least 1 and lag not negative")
+        self.interval = interval
+        self.lag = lag
+        self.minority_label = minority_label
+        # The trailing 4 separates this draw from all others.
+        self._wait = int(np.random.default_rng([seed, 0, 0, 4]).integers(interval))
+        self._seen = 0
+
+    def update(self, rows: np.ndarray, y_true: np.ndarray, y_pred: np.ndarray) -> list[Alarm]:
+        alarms, nan = [], float("nan")
+        for row, label in zip(rows.tolist(), y_true.tolist()):
+            self._seen += label == self.minority_label
+            if self._wait == 0:
+                change = max(0, row - self.lag)
+                alarms.append(
+                    Alarm("fixed_interval", "error", self.minority_label, row, self._seen, change, nan, nan)
+                )
+                self._wait = self.interval
+            self._wait -= 1
+        return alarms
 
 
 class Comparison:

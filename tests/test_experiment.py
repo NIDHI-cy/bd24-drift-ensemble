@@ -2,7 +2,10 @@ import numpy as np
 import pytest
 from scipy import stats
 
+from bd24.eval import final
+from bd24.eval.detection import TUNING_SEEDS, VALIDATION_SEEDS
 from bd24.eval.experiment import is_hit, paired
+from bd24.eval.final import verdict
 from bd24.eval.recovery import gmean_levels, gmean_lost, recovery_time
 
 NAN = float("nan")
@@ -53,3 +56,27 @@ def test_only_alarms_soon_after_a_drift_are_hits():
     assert is_hit(record, 50) and is_hit(record, limit)
     assert not is_hit(record, limit + 1)
     assert not is_hit(record | dict(drift="none"), 60)
+
+
+@pytest.mark.parametrize(
+    "low, high, expected",
+    [
+        (0.01, 0.02, "better"),
+        (-0.02, -0.01, "worse"),
+        (-0.001, 0.001, "practically equal"),
+        (0.001, 0.002, "better, practically equal"),
+        (-0.01, 0.02, "inconclusive"),
+        (-0.006, 0.001, "inconclusive"),
+    ],
+)
+def test_verdicts_follow_the_analysis_plan(low, high, expected):
+    assert verdict(low, high) == expected
+
+
+def test_final_seeds_are_new_and_need_confirmation(monkeypatch):
+    used = {*TUNING_SEEDS, *VALIDATION_SEEDS, *final.REHEARSAL_SEEDS}
+    assert not used & set(final.FINAL_SEEDS) and min(final.FINAL_SEEDS) >= 100
+    monkeypatch.setattr("sys.argv", ["final", "run"])
+    monkeypatch.setattr(final, "run_all", lambda *a: pytest.fail("the final seeds were run"))
+    with pytest.raises(SystemExit):
+        final.main()

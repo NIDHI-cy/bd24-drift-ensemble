@@ -11,7 +11,7 @@ from bd24.core.detectors import DETECTOR_PARAMS, ErrorDetectors, RatioDetector
 from bd24.core.ensemble import Member
 from bd24.core.metrics import PrequentialMetrics
 from bd24.core.oversampling import RecentRows
-from bd24.core.replacement import Comparison, ReplacementPolicy, worst_members
+from bd24.core.replacement import Comparison, FixedInterval, ReplacementPolicy, worst_members
 from bd24.core.voting import (
     VOTING,
     MemberRecalls,
@@ -26,6 +26,9 @@ class Config:
     n_classes: int = 2
     n_members: int = 10
     oversample_ratio: float | None = 1.0  # None = no oversampling
+    # "batch": balance every batch; "ratio": repeat minority rows as often as the
+    # minority ratio asks for, updated when the ratio detector alarms (variant G)
+    duplication: str = "batch"
     voting: str = "recall"
     feature_fraction: float = 1.0  # below 1, each member sees a random subset
     learning_rate: float = 0.01
@@ -40,6 +43,7 @@ class Config:
 
     # Reaction to drift
     detector: str | None = None  # "adwin" or "page_hinkley"
+    fixed_schedule: tuple[int, int] | None = None  # (interval, lag) in rows, no detector
     on_alarm: str | None = None  # "clear" old rows, or clear and "replace" members
     replace_fraction: float = 0.3
     max_lookback: int | None = 50  # minority records an estimated change may lie back
@@ -67,6 +71,12 @@ class Config:
             raise ValueError("warm starts need oversampling")
         if not 0 < self.replace_fraction <= 1 or self.prior_strength <= 0:
             raise ValueError("replace_fraction must be in (0, 1] and prior_strength positive")
+        if self.duplication not in ("batch", "ratio"):
+            raise ValueError("duplication must be 'batch' or 'ratio'")
+        if self.duplication == "ratio" and (self.detector is None or self.oversample_ratio is None):
+            raise ValueError("ratio-based duplication needs a detector and oversampling")
+        if self.fixed_schedule and self.detector:
+            raise ValueError("use either a fixed schedule or a detector")
         if self.member_mix is not None:
             if len(self.member_mix) != self.n_members:
                 raise ValueError("member_mix needs one entry per member")
@@ -95,11 +105,16 @@ MEMBER_MIX = (
     (10, 0.003), (10, 0.03), (10, 0.03),
 )  # fmt: skip
 
-# Step 3 variants. F needs a TrueChangeTrigger, which lives outside the core.
+# Step 3 variants. F needs a TrueChangeTrigger, which lives outside the core, and
+# E a fixed_schedule. E never repeats a replacement, or it would exceed its count.
 VARIANTS = {
     "A": dict(voting="recall"),
     "A10": dict(voting="recall", recent_capacity=10),
+    "B": dict(voting="uniform", on_alarm="replace", detector="adwin"),
+    "D": dict(voting="recall", on_alarm="replace", detector="page_hinkley"),
+    "E": dict(voting="recall", on_alarm="replace", max_repeats=0),
     "F": dict(voting="recall", on_alarm="replace"),
+    "G": dict(voting="recall", on_alarm="replace", detector="adwin", duplication="ratio"),
     "H": dict(voting="recall", on_alarm="clear", detector="adwin"),
     "C": dict(voting="recall", on_alarm="replace", detector="adwin"),
     "S": SINGLE_SGD | dict(on_alarm="replace", detector="adwin", replace_fraction=1.0),
@@ -146,6 +161,13 @@ class Pipeline:
                     config.detector, DETECTOR_PARAMS[config.detector],
                     config.minority_label, config.cooldown,
                 )  # fmt: skip
+        elif config.fixed_schedule and trigger is None:
+            self.trigger = FixedInterval(
+                *config.fixed_schedule, config.seed, config.minority_label
+            )
+        self._cause = None  # the latest error alarm: every replacement follows from it
+        self._warm_counts = np.zeros(config.n_classes)
+        self._copies = None  # (minority label, copies per row) with duplication="ratio"
         self.policy = ReplacementPolicy(
             config.min_warm_minority, config.cooldown, config.still_low, config.max_repeats
         )
@@ -172,6 +194,8 @@ class Pipeline:
 
     def warm_up(self, X: np.ndarray, y: np.ndarray) -> None:
         """Train without predicting or scoring."""
+        self._warm_counts += np.bincount(y, minlength=self.config.n_classes)
+        self._set_copies(self._warm_counts[self.config.minority_label] / self._warm_counts.sum())
         self._learn(X, y)
 
     def process(self, X: np.ndarray, y: np.ndarray) -> BatchResult:
@@ -244,15 +268,24 @@ class Pipeline:
         self.batch_index += 1
 
     def _react(self, alarm):
+        if alarm.kind == "ratio":
+            self._set_copies(alarm.level_after)
         change_row = max(alarm.change_row, self._earliest_change(alarm.row))
         self.events.append(dict(type="alarm") | asdict(alarm) | dict(used_change_row=change_row))
-        # Alarms of any other kind, such as "ratio", are only logged.
+        # Alarms of any other kind, such as "ratio", never clear or replace.
         if alarm.kind != "error" or self.config.on_alarm is None:
             return
         self.recent.drop_before(change_row)
         if self.config.on_alarm == "replace":
             before = [g for row, g in self._gmeans if row < change_row]
             self.policy.alarm(change_row, alarm.row, before[-1] if before else np.nan)
+            self._cause = alarm
+
+    def _set_copies(self, minority_ratio: float) -> None:
+        if self.config.duplication == "ratio" and minority_ratio > 0:
+            copies = max(1.0, (1 - minority_ratio) / minority_ratio)
+            self._copies = (self.config.minority_label, copies)
+            self.events.append(dict(type="duplication", row=self.next_row, copies=copies))
 
     def _earliest_change(self, alarm_row: int) -> int:
         """Safety limit: an estimate far too early would keep old-concept rows.
@@ -300,11 +333,14 @@ class Pipeline:
         event = dict(
             type="replacement",
             row=self.next_row,  # first record the new members predict
+            detector=self._cause.detector,
+            label=self._cause.label,  # true class whose errors raised the alarm
             alarm_row=order.alarm_row,
             change_row=order.change_row,
             repeat=order.repeat,
             positions=positions,
             replaced=[m.member_id for m in retired],
+            replaced_scores=scores[positions].tolist(),
             new=[self.members[i].member_id for i in positions],
             scores=scores.tolist(),
             tied=tied,
@@ -333,5 +369,6 @@ class Pipeline:
 
     def _train(self, member: Member, X: np.ndarray, y: np.ndarray) -> Member:
         return member.train(
-            X, y, self.batch_index, self._recent_for(member), self.config.oversample_ratio
-        )
+            X, y, self.batch_index, self._recent_for(member), self.config.oversample_ratio,
+            self._copies,
+        )  # fmt: skip
