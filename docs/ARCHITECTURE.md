@@ -82,13 +82,37 @@ prediction = argmax score(c)
 Known weakness: a member that always predicts "fraud" has perfect fraud recall, so it votes fraud with full weight. We therefore also test a variant that multiplies the weight by the member's own G-mean, which is close to 0 for such a member.
 
 ### Drift detectors
-- ADWIN and Page-Hinkley from the `river` library, behind one interface and selected by config.
-- **One detector per class**, fed with 0/1 errors on that class's samples. A single detector on overall error would barely notice fraud recall collapsing.
-- React only when error **rises**. ADWIN also fires on improvement, which must not trigger replacement.
+Implemented in `bd24/core/detectors.py` on river 0.22.0 (pinned).
+- ADWIN and Page-Hinkley behind one interface, **one detector per true class**, fed record by record with the ensemble's 0/1 errors. Rows must strictly increase, so oversampled duplicates are rejected.
+- Only **rising** error raises an alarm. river's ADWIN also fires on improvement and then drops its window; that restarts the detector without an alarm.
+- **Change point:** the most likely split of the stored errors into two constant rates. Both detectors' own estimates reached far back into the old concept.
+- An alarm resets all class detectors, which then ignore the stream for 30 minority records (default).
+- A separate **ratio detector** (ADWIN on "is this a minority record?") is log-only and never replaces members.
+
+Settings were chosen on seeds 0-7 and checked on seeds 20-27, on variant A's errors (`bd24/eval/detection.py`, `results/part1_*.csv`). Delay and A's recovery in minority records; "late" means the alarm came after A had recovered:
+
+| Ratio | Drift | Severity | A recovers | ADWIN found / delay / late | Page-Hinkley found / delay / late |
+|---|---|---|---|---|---|
+| 1% | Abrupt | Mild | 16 | 1/8, 28, 1 | 1/8, 28, 1 |
+| 1% | Abrupt | Medium | 27 | 8/8, 8, 0 | 8/8, 7, 0 |
+| 1% | Abrupt | Severe | 25 | 8/8, 8, 0 | 8/8, 7, 0 |
+| 1% | Gradual | Mild | 45 | 2/8, 97, 2 | 1/8, 45, 1 |
+| 1% | Gradual | Medium | 105 | 6/8, 42, 0 | 5/8, 39, 0 |
+| 1% | Gradual | Severe | 114 | 8/8, 32, 0 | 8/8, 34, 0 |
+| 0.2% | Abrupt | Mild | 25 | 4/8, 40, 2 | 2/8, 44, 2 |
+| 0.2% | Abrupt | Medium | 92 | 8/8, 18, 1 | 8/8, 22, 1 |
+| 0.2% | Abrupt | Severe | 148 | 8/8, 12, 0 | 8/8, 9, 0 |
+| 0.2% | Gradual | Mild | 79 | 5/8, 101, 3 | 3/8, 67, 2 |
+| 0.2% | Gradual | Medium | 162 | 8/8, 36, 0 | 8/8, 34, 0 |
+| 0.2% | Gradual | Severe | 193 | 8/8, 27, 0 | 8/8, 30, 0 |
+
+False alarms per 60,000 rows without drift: ADWIN 0.08 (1%) and 0.18 (0.2%); Page-Hinkley 0.05 and 0.08. By chance alone ADWIN would "detect" 13-25% of drifts at 0.2%, because the detection window there is 50,000-100,000 rows. An imbalance shift also sets off the error detectors in some runs.
+
+The injected drifts change only the minority class: the synthetic majority is symmetric noise, so permuting its features leaves its distribution unchanged. They are therefore already minority-only drifts.
 
 ### Replacement policy
 - On drift: rank members by recent G-mean, replace the worst 30% (default).
-- New members train on the current batch plus the capped minority buffer.
+- New members train only on records after the estimated change point. All variants with an alarm also discard minority rows from before it, so C minus H isolates replacement.
 - A cool-down of a few batches prevents repeated replacement for one drift.
 - Trade-off to study: a larger buffer gives more fraud examples, but they may come from the old concept.
 
@@ -145,6 +169,21 @@ Ablations: ADWIN vs Page-Hinkley; recall voting vs uniform vs recall × G-mean; 
 
 Baseline 3 must follow the base paper's method. Read the paper before designing it; its details are not specified here.
 
+Step 3 variants, all with 1,000-row batches, 1:1 oversampling and a 100-row minority buffer unless stated:
+
+| Variant | On an alarm | Voting |
+|---|---|---|
+| A | Nothing (no detector) | Recall |
+| A10 | Nothing; 10-row buffer | Recall |
+| B | ADWIN: clear old rows, replace 3 of 10 | Uniform |
+| C (full method) | ADWIN: clear old rows, replace 3 of 10 | Recall |
+| D | Page-Hinkley: clear old rows, replace 3 of 10 | Recall |
+| E | Fixed interval, as many replacements as C; change point set back by C's average lag on the tuning seeds | Recall |
+| F | True drift points: clear old rows, replace 3 of 10 (upper reference) | Recall |
+| G | As C, with ratio-based duplication updated on ratio alarms | Recall |
+| H | ADWIN: clear old rows only | Recall |
+| S | One SGD model; ADWIN: clear old rows, replace the model | n/a |
+
 ## 7. Metrics
 
 | Metric | Definition |
@@ -152,6 +191,7 @@ Baseline 3 must follow the base paper's method. Read the paper before designing 
 | Prequential G-mean | Geometric mean of per-class faded recalls, predict-then-train |
 | Minority recall | Faded recall of the minority class |
 | Recovery time | Records from drift start until G-mean, having first fallen below 95% (default) of its pre-drift average, is back above it for a set number of consecutive records. Other outcomes are reported by name: "no drop", "not recovered", or "no baseline" (G-mean was already 0 before the drift) |
+| Lost G-mean | Sum of (pre-drift mean - G-mean), floored at 0, over a fixed number of rows after the drift. Reported with pre-drift G-mean |
 | Detection delay, false alarms | From comparing detector events with `drift_log.json` |
 | Throughput | Records per second, Spark runner only |
 | Micro-batch latency | Median and p95 processing time, with per-stage breakdown, Spark runner only |

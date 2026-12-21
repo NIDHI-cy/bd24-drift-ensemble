@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from bd24.core.metrics import PrequentialMetrics
-from bd24.eval.recovery import Recovery, recovery_time
+from bd24.eval.recovery import Recovery, gmean_lost, recovery_time
 
 
 def test_gmean_without_fading_matches_hand_computation():
@@ -84,3 +84,12 @@ def test_recovery_ignores_records_after_next_drift():
 @pytest.mark.parametrize("value", [0.0, math.nan])
 def test_no_baseline_is_not_reported_as_recovery(value):
     assert recover((value, 10), (0.5, 20)) == Recovery("no_baseline", None)
+
+
+def test_gmean_lost_matches_hand_computation():
+    gmean = [0.8] * 4 + [0.5, 0.7, 0.9, 0.0]
+    # 0.3 + 0.1, nothing for the record above the baseline, last record outside
+    assert gmean_lost(gmean, start=4, rows=3, baseline_window=4) == pytest.approx(0.4)
+    assert math.isnan(gmean_lost([math.nan, 0.5, 0.5], start=1, rows=2))
+    with pytest.raises(ValueError):
+        gmean_lost(gmean, start=4, rows=5)

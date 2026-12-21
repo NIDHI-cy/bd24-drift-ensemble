@@ -20,6 +20,7 @@ import argparse
 import copy
 import csv
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass
 from itertools import product
 from pathlib import Path
 
@@ -86,9 +87,20 @@ def probe_gmean(pipeline: Pipeline, old: np.ndarray, new: np.ndarray, y: np.ndar
     return float(np.sqrt(recalls.prod()))
 
 
-def run_stream(task: tuple[float, int, int]) -> list[dict]:
-    """Every drift on one base stream; the part before the drift is run once."""
-    ratio, capacity, seed = task
+@dataclass
+class Base:
+    """A stream before any drift, and variant A trained up to the drift point."""
+
+    X: np.ndarray
+    y: np.ndarray
+    X_probe: np.ndarray
+    y_probe: np.ndarray
+    model: Pipeline
+    predictions: np.ndarray
+    probe: np.ndarray
+
+
+def run_until_drift(ratio: float, capacity: int, seed: int) -> Base:
     n = ROWS[ratio]
     shape = dict(n_features=30, n_informative=10, separation=1.5)
     X, y = make_stream(n, minority_ratio=ratio, seed=seed, **shape)
@@ -103,18 +115,32 @@ def run_stream(task: tuple[float, int, int]) -> list[dict]:
             continue
         probe[batch] = probe_gmean(model, X_probe, X_probe, y_probe, 0)
         predictions[batch] = model.process(X[batch], y[batch]).predictions
+    return Base(X, y, X_probe, y_probe, model, predictions, probe)
 
+
+def add_drift(base: Base, severity: str, kind: str, ratio: float, seed: int):
+    """Return the drifted X, the logged drift and the probe under the new concept."""
+    n = len(base.y)
+    end = n // 2 + round(GRADUAL / ratio) if kind == "gradual" else None
+    event = DriftEvent(kind, n // 2, end, features=SEVERITIES[severity])
+    X, _, (drift,) = inject_drift(base.X, base.y, [event], seed=seed)
+    X_new = base.X_probe.copy()
+    _permute_features(X_new, DriftEvent("abrupt", 0, features=event.features), None)
+    return X, drift, X_new
+
+
+def run_stream(task: tuple[float, int, int]) -> list[dict]:
+    """Every drift on one base stream; the part before the drift is run once."""
+    ratio, capacity, seed = task
+    base = run_until_drift(ratio, capacity, seed)
+    y = base.y
     rows = []
     for severity, kind in product(SEVERITIES, KINDS):
-        end = n // 2 + round(GRADUAL / ratio) if kind == "gradual" else None
-        event = DriftEvent(kind, n // 2, end, features=SEVERITIES[severity])
-        X_drift, _, (drift,) = inject_drift(X, y, [event], seed=seed)
-        X_new = X_probe.copy()
-        _permute_features(X_new, DriftEvent("abrupt", 0, features=event.features), None)
+        X, drift, X_new = add_drift(base, severity, kind, ratio, seed)
         for name in ("A", "frozen"):
             traces = after_drift(
-                copy.deepcopy(model), name == "A", X_drift, y, drift,
-                (X_probe, X_new, y_probe), predictions.copy(), probe.copy(),
+                copy.deepcopy(base.model), name == "A", X, y, drift,
+                (base.X_probe, X_new, base.y_probe), base.predictions.copy(), base.probe.copy(),
             )  # fmt: skip
             row = dict(severity=severity, drift=kind, minority_ratio=ratio)
             row.update(recent_capacity=capacity, model=name, seed=seed)
@@ -125,7 +151,10 @@ def run_stream(task: tuple[float, int, int]) -> list[dict]:
 
 
 def after_drift(model, learns, X, y, drift, probes, predictions, probe) -> dict[str, np.ndarray]:
-    """Continue from the drift point; return both G-mean traces for the stream."""
+    """Continue from the drift point; return both G-mean traces for the stream.
+
+    `predictions` and `probe` hold the part before the drift and are filled in.
+    """
     X_old, X_new, y_probe = probes
     length = max(drift.end - drift.start, 1)
     for i in range(drift.start, len(y), BATCH):

@@ -58,3 +58,20 @@ def recovery_time(
         if run == hold:
             return Recovery("recovered", i - hold + 1)
     return Recovery("not_recovered", None)
+
+
+def gmean_lost(gmean, start: int, rows: int, baseline_window: int = 1000) -> float:
+    """Total G-mean lost in the `rows` records from drift `start`.
+
+    The sum of (pre-drift mean - G-mean), counting only records below the
+    pre-drift mean. Unlike recovery time it also measures how deep the drop is,
+    which matters for gradual drift. NaN if there is no pre-drift G-mean.
+    """
+    gmean = np.asarray(gmean, dtype=float)
+    if rows < 1 or baseline_window < 1 or not 0 < start <= len(gmean) - rows:
+        raise ValueError("need baseline_window >= 1 and `rows` >= 1 records from start")
+    before = gmean[max(0, start - baseline_window) : start]
+    before = before[~np.isnan(before)]
+    if len(before) == 0:
+        return float("nan")
+    return float(np.maximum(before.mean() - gmean[start : start + rows], 0).sum())
