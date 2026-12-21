@@ -197,6 +197,7 @@ Step 3 variants, all with 1,000-row batches, 1:1 oversampling and a 100-row mino
 
 | Variant | On an alarm | Voting |
 |---|---|---|
+| N | Nothing (no detector), and no resampling | Recall |
 | A | Nothing (no detector) | Recall |
 | A10 | Nothing; 10-row buffer | Recall |
 | B | ADWIN: clear old rows, replace 3 of 10 | Uniform |
@@ -247,7 +248,7 @@ V4 joins the final experiments only if, on seeds 0-7, (1) its mean G-mean after 
 | Gradual severe | -0.0127 (0) | +0.0033 (4) | -0.0010 (4) | -0.0534 (0) | -0.0555 (0) | 96.0% / 99.5% |
 | No drift | 0.0000 (0) | -0.0009 (3) | -0.0008 (0) | -0.0464 (0) | -0.0413 (0) | 98.3% / 99.8% |
 
-Members did become more varied, but the ensemble got worse, even without drift. Recall voting lowered G-mean after every drift, on all 8 seeds. Replacement again added nothing.
+**This fixed mix performed worse.** It does not show that diversity does not help: its pre-drift G-mean was already 0.052 lower, so weaker members may explain the result. Recall voting lowered G-mean after every drift, on all 8 seeds. Replacement again added nothing.
 
 ## 7. Metrics
 

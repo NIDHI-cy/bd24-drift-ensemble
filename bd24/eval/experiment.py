@@ -273,6 +273,15 @@ def write_csv(path: Path, rows: list[dict]) -> None:
         writer.writerows(rows)
 
 
+def holm(p_values: list[float]) -> list[float]:
+    """Holm-adjusted p-values, in the original order."""
+    adjusted, highest = [0.0] * len(p_values), 0.0
+    for rank, i in enumerate(np.argsort(p_values, kind="stable")):
+        highest = max(highest, min(1.0, (len(p_values) - rank) * p_values[i]))
+        adjusted[i] = highest
+    return adjusted
+
+
 def paired(rows: list[dict], first: str, second: str, stream: Stream, metric: str) -> dict:
     """Differences first - second on the same seeds, with a 95% t interval.
 
@@ -287,13 +296,17 @@ def paired(rows: list[dict], first: str, second: str, stream: Stream, metric: st
 
 
 def interval(differences: list[float]) -> dict:
-    """Mean, spread and 95% t interval of per-seed differences, and seeds won."""
+    """Paired t test on per-seed differences: unadjusted 95% interval and p-value."""
     d = np.array(differences, dtype=float)
     if len(d) < 2:
         return dict(n=len(d), differences=d.tolist())
     half = stats.t.ppf(0.975, len(d) - 1) * d.std(ddof=1) / np.sqrt(len(d))
+    if d.std() == 0:  # the t statistic is undefined
+        p = 1.0 if d.mean() == 0 else 0.0
+    else:
+        p = float(stats.ttest_1samp(d, 0).pvalue)
     return dict(
         n=len(d), mean=float(d.mean()), std=float(d.std(ddof=1)), low=float(d.mean() - half),
-        high=float(d.mean() + half), higher=int((d > 0).sum()), lower=int((d < 0).sum()),
+        high=float(d.mean() + half), p=p, higher=int((d > 0).sum()), lower=int((d < 0).sum()),
         differences=d.tolist(),
     )  # fmt: skip

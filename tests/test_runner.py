@@ -122,3 +122,14 @@ def test_schedule_and_detector_exclude_each_other():
         Config(detector="adwin", **SCHEDULE)
     with pytest.raises(ValueError):
         Config(duplication="ratio")
+
+
+def test_n_is_a_without_resampling_or_detector():
+    assert {**VARIANTS["A"], "oversample_ratio": None} == VARIANTS["N"]
+    X, y, _ = drifting(ratio=0.01)
+    recall = {}
+    for variant in ("N", "A"):
+        result = run(X, y, config(variant))
+        assert result.events == []
+        recall[variant] = np.nanmean(result.recalls[:, 1])
+    assert recall["N"] < recall["A"]

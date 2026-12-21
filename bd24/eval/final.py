@@ -5,11 +5,15 @@
     python -m bd24.eval.final run --confirm   # seeds 100-114, once, after approval
     python -m bd24.eval.final report
 
-Results: results/final_{runs,summary,pairs}.csv and results/final_*.png.
+Results: results/final_{runs,summary,averages,streams}.csv, final_tables.md,
+final_provenance.json and final_gmean_*.png.
 """
 
 import argparse
 import json
+import platform
+import subprocess
+from importlib.metadata import version
 from itertools import product
 from pathlib import Path
 
@@ -19,6 +23,7 @@ from bd24.eval.detection import TUNING_SEEDS
 from bd24.eval.experiment import (
     DATA,
     SCHEDULE_FILE,
+    holm,
     interval,
     is_drift,
     load,
@@ -33,12 +38,16 @@ from bd24.eval.headroom import BATCH, CONCEPTS, KINDS, ROWS
 
 FINAL_SEEDS = range(100, 115)
 REHEARSAL_SEEDS = (0, 1)
-VARIANTS = ("A", "A10", "B", "C", "D", "E", "F", "G", "H", "S")
+VARIANTS = ("N", "A", "A10", "B", "C", "D", "E", "F", "G", "H", "S")
 PRIMARY = "gmean_after"
-MAIN_PAIRS = (("C", "A"), ("C", "H"), ("C", "S"), ("C", "A10"), ("H", "A"))
-OTHER_PAIRS = (("C", "B"), ("C", "D"), ("C", "E"), ("C", "F"), ("G", "C"))
-SECONDARY = (
-    "gmean_before", "gmean_lowest", "gmean_overall", "prequential_gmean", "minority_recall",
+FAMILIES = {  # Holm's correction is applied within each of the first two, over both ratios
+    "headline": (("C", "A"), ("C", "H"), ("C", "S"), ("C", "A10"), ("H", "A")),
+    "secondary": (("C", "B"), ("C", "E"), ("C", "D")),
+    "descriptive": (("A", "N"), ("C", "F"), ("G", "C")),
+}
+WHOLE = "gmean_overall"  # used instead on streams without a drift
+OTHER_METRICS = (
+    "gmean_before", "gmean_lowest", WHOLE, "prequential_gmean", "minority_recall",
     "gmean_lost_vs_a", "recovery_minority",
 )  # fmt: skip
 EQUAL = 0.005  # differences entirely within this margin count as practically equal
@@ -77,11 +86,13 @@ def across_drifts(runs: list[dict], first: str, second: str, ratio: float, metri
     return interval([np.mean(means[first, s]) - np.mean(means[second, s]) for s in seeds])
 
 
-def verdict(low: float, high: float) -> str:
-    words = ["better"] if low > 0 else ["worse"] if high < 0 else []
+def verdict(low: float, high: float, adjusted_p: float) -> str:
+    """The labels of the analysis plan; `low` and `high` are not adjusted."""
     if -EQUAL < low and high < EQUAL:
-        words.append("practically equal")
-    return ", ".join(words) or "inconclusive"
+        return "consistent but negligible difference" if adjusted_p < 0.05 else "practically equal"
+    if adjusted_p < 0.05:
+        return "better" if low + high > 0 else "worse"
+    return "inconclusive"
 
 
 def summarise(runs: list[dict]) -> list[dict]:
@@ -105,36 +116,128 @@ def summarise(runs: list[dict]) -> list[dict]:
     return rows
 
 
+def compare(runs: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Averages over the drift streams, with labels, and every single stream."""
+    averages, single = [], []
+    for family, pairs in FAMILIES.items():
+        rows = []
+        for (first, second), ratio in product(pairs, sorted(ROWS, reverse=True)):
+            name = dict(family=family, pair=f"{first}-{second}", minority_ratio=ratio)
+            rows.append(name | across_drifts(runs, first, second, ratio, PRIMARY))
+            for (kind, severity), metric in product(STREAMS, (PRIMARY, *OTHER_METRICS)):
+                result = paired(runs, first, second, (ratio, kind, severity), metric)
+                single.append(name | dict(drift=kind, severity=severity, metric=metric) | result)
+        if family != "descriptive":
+            for row, p in zip(rows, holm([row["p"] for row in rows])):
+                row |= dict(holm_p=p, label=verdict(row["low"], row["high"], p))
+        averages += rows
+    return averages, single
+
+
+def adopt_g(single: list[dict]) -> bool:
+    """G-C on whole-stream G-mean: above 0 on the shift, at most 0.001 worse without drift."""
+    rows = [r for r in single if r["pair"] == "G-C" and r["metric"] == WHOLE]
+    shift = [r["low"] > 0 for r in rows if r["drift"] == "imbalance"]
+    steady = [r["mean"] >= -0.001 for r in rows if r["drift"] == "none"]
+    return all(shift + steady)
+
+
 def report(folder: Path, seeds, prefix: str) -> None:
     records = load(folder, VARIANTS, seeds)
-    runs = score_all(records)
+    provenance = json.loads((folder / "provenance.json").read_text())
+    runs = [r | dict(commit=provenance["commit"][:12]) for r in score_all(records)]
+    averages, single = compare(runs)
     write_csv(Path(f"results/{prefix}_runs.csv"), runs)
     write_csv(Path(f"results/{prefix}_summary.csv"), summarise(runs))
-
-    pairs = []
-    for (first, second), ratio in product(MAIN_PAIRS + OTHER_PAIRS, ROWS):
-        name = dict(pair=f"{first}-{second}", main=(first, second) in MAIN_PAIRS, minority_ratio=ratio)
-        pooled = across_drifts(runs, first, second, ratio, PRIMARY)
-        pairs.append(name | dict(drift="all drifts", severity="-", metric=PRIMARY) | pooled)
-        for (kind, severity), metric in product(STREAMS, (PRIMARY, *SECONDARY)):
-            result = paired(runs, first, second, (ratio, kind, severity), metric)
-            pairs.append(name | dict(drift=kind, severity=severity, metric=metric) | result)
-    write_csv(Path(f"results/{prefix}_pairs.csv"), pairs)
-
-    print("Primary metric: mean G-mean after the drift, mean +/- std over seeds")
-    for stream in dict.fromkeys(map(stream_of, runs)):
-        cells = []
-        for variant in VARIANTS:
-            values = [r[PRIMARY] for r in runs if stream_of(r) == stream and r["variant"] == variant]
-            cells.append(f"{variant} {np.mean(values):.3f}+/-{np.std(values, ddof=1):.3f}")
-        print(" ", *stream, "|", "  ".join(cells))
-    print("\nDifference in the primary metric, 95% interval, seeds won/lost")
-    for p in pairs:
-        if p["metric"] == PRIMARY:
-            print(f"  {p['pair']:<7}{p['minority_ratio']:<6} {p['drift']:<11}{p['severity']:<7}"
-                  f"{p['mean']:+.4f} [{p['low']:+.4f}, {p['high']:+.4f}]  {p['higher']}/{p['lower']}"
-                  f"  {verdict(p['low'], p['high'])}")  # fmt: skip
+    write_csv(Path(f"results/{prefix}_averages.csv"), averages)
+    write_csv(Path(f"results/{prefix}_streams.csv"), single)
+    Path(f"results/{prefix}_provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
+    text = tables(runs, averages, single)
+    Path(f"results/{prefix}_tables.md").write_text(text, encoding="utf-8")
+    print(text)
     plot(records, prefix)
+
+
+def tables(runs: list[dict], averages: list[dict], single: list[dict]) -> str:
+    """Markdown tables; the per-stream table always follows the averages."""
+    lines = []
+
+    def table(title, header, rows):
+        lines.extend(["", f"## {title}", "", "| " + " | ".join(header) + " |", "|---" * len(header) + "|"])
+        lines.extend("| " + " | ".join(row) + " |" for row in rows)
+
+    def cell(r):
+        return f"{r['mean']:+.4f} [{r['low']:+.4f}, {r['high']:+.4f}] {r['higher']}/{r['lower']}"
+
+    streams = [(k, s) for k, s in STREAMS if is_drift(k)]
+    titles = {
+        "headline": "Headline comparisons", "secondary": "Secondary comparisons",
+        "descriptive": "Descriptive comparisons (no test, no label)",
+    }  # fmt: skip
+    for family, title in titles.items():
+        part = [r for r in averages if r["family"] == family]
+        table(
+            f"{title}: G-mean after the drift, averaged over the 8 drift streams",
+            ["Pair", "Minority", "Difference [95% interval]", "Seeds higher/lower", "Holm p", "Label"],
+            [
+                [r["pair"], f"{r['minority_ratio']:.1%}", f"{r['mean']:+.4f} [{r['low']:+.4f}, {r['high']:+.4f}]",
+                 f"{r['higher']}/{r['lower']}", f"{r['holm_p']:.2g}" if "holm_p" in r else "-", r.get("label", "-")]
+                for r in part
+            ],
+        )  # fmt: skip
+        pairs = list(dict.fromkeys(r["pair"] for r in part))
+        for metric, chosen, name in (
+            (PRIMARY, streams, "the same, per stream (descriptive)"),
+            (WHOLE, STREAMS[len(streams):], "whole-stream G-mean without a drift (descriptive)"),
+        ):  # fmt: skip
+            found = {
+                (r["pair"], r["minority_ratio"], r["drift"], r["severity"]): r
+                for r in single if r["metric"] == metric
+            }  # fmt: skip
+            table(
+                f"{title}: {name}", ["Minority", "Stream", *pairs],
+                [
+                    [f"{ratio:.1%}", f"{k} {s}".removesuffix(" -"), *(cell(found[p, ratio, k, s]) for p in pairs)]
+                    for ratio in sorted(ROWS, reverse=True) for k, s in chosen
+                ],
+            )  # fmt: skip
+
+    def levels(metric, chosen, digits=3):
+        for ratio, (k, s) in product(sorted(ROWS, reverse=True), chosen):
+            row = [f"{ratio:.1%}", f"{k} {s}".removesuffix(" -")]
+            for v in VARIANTS:
+                values = [r[metric] for r in runs if stream_of(r) == (ratio, k, s) and r["variant"] == v]
+                row.append(f"{np.mean(values):.{digits}f} ± {np.std(values, ddof=1):.{digits}f}")
+            yield row
+
+    header = ["Minority", "Stream", *VARIANTS]
+    steady = STREAMS[len(streams):]  # fmt: skip
+    table("G-mean after the drift, mean ± std", header, levels(PRIMARY, streams))
+    table("G-mean before the drift, mean ± std", header, levels("gmean_before", streams[:1]))
+    table("Whole-stream G-mean without a drift, mean ± std", header, levels(WHOLE, steady))
+    table("False alarms per run without a drift", header, levels("false_alarms", steady, 2))
+    table("Replacements per run without a drift", header, levels("replacements", steady, 2))
+    lines += ["", f"Variant G meets its adoption rule: {'yes' if adopt_g(single) else 'no'}."]
+    return "\n".join(lines).strip() + "\n"
+
+
+def record_provenance(folder: Path, rehearsal: bool) -> None:
+    """Commit, versions and platform. The final run needs a clean, unchanged commit."""
+
+    def git(*args):
+        return subprocess.run(["git", *args], capture_output=True, text=True, check=True).stdout.strip()
+
+    path, commit = folder / "provenance.json", git("rev-parse", "HEAD")
+    if not rehearsal:
+        if git("status", "--porcelain"):
+            raise SystemExit("commit everything before using the final seeds")
+        if path.exists() and json.loads(path.read_text())["commit"] != commit:
+            raise SystemExit(f"{folder} holds runs of another commit; rerun all variants instead")
+    folder.mkdir(parents=True, exist_ok=True)
+    packages = {p: version(p) for p in ("numpy", "scipy", "scikit-learn", "river")}
+    about = dict(commit=commit, tags=git("tag", "--points-at", "HEAD").split(), rehearsal=rehearsal)
+    about |= dict(python=platform.python_version(), platform=platform.platform(), packages=packages)
+    path.write_text(json.dumps(about, indent=2))
 
 
 def plot(records: list[dict], prefix: str, shown=("A", "H", "C", "S")) -> None:
@@ -188,6 +291,7 @@ def main() -> None:
     if args.stage == "run" and not args.confirm:
         parser.error("the final seeds may be used only once: add --confirm")
     if args.stage != "report":
+        record_provenance(folder, rehearsal)
         tasks = [(folder, v, r, s, STREAMS) for r, v, s in product(sorted(ROWS), VARIANTS, seeds)]
         # finished runs are kept, so an interrupted run can be continued
         run_all([t for t in tasks if not result_file(folder, t[1], t[2], t[3]).exists()], args.workers)

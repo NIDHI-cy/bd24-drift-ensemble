@@ -4,7 +4,7 @@ from scipy import stats
 
 from bd24.eval import final
 from bd24.eval.detection import TUNING_SEEDS, VALIDATION_SEEDS
-from bd24.eval.experiment import is_hit, paired
+from bd24.eval.experiment import holm, interval, is_hit, paired
 from bd24.eval.final import verdict
 from bd24.eval.recovery import gmean_levels, gmean_lost, recovery_time
 
@@ -59,18 +59,21 @@ def test_only_alarms_soon_after_a_drift_are_hits():
 
 
 @pytest.mark.parametrize(
-    "low, high, expected",
+    "low, high, p, expected",
     [
-        (0.01, 0.02, "better"),
-        (-0.02, -0.01, "worse"),
-        (-0.001, 0.001, "practically equal"),
-        (0.001, 0.002, "better, practically equal"),
-        (-0.01, 0.02, "inconclusive"),
-        (-0.006, 0.001, "inconclusive"),
+        (0.01, 0.02, 0.01, "better"),
+        (0.001, 0.02, 0.01, "better"),
+        (-0.02, -0.01, 0.01, "worse"),
+        (0.001, 0.02, 0.06, "inconclusive"),  # no longer significant after Holm
+        (-0.001, 0.001, 0.9, "practically equal"),
+        (0.001, 0.002, 0.06, "practically equal"),
+        (0.001, 0.002, 0.01, "consistent but negligible difference"),
+        (-0.01, 0.02, 0.9, "inconclusive"),
+        (-0.006, 0.001, 0.2, "inconclusive"),
     ],
 )
-def test_verdicts_follow_the_analysis_plan(low, high, expected):
-    assert verdict(low, high) == expected
+def test_verdicts_follow_the_analysis_plan(low, high, p, expected):
+    assert verdict(low, high, p) == expected
 
 
 def test_final_seeds_are_new_and_need_confirmation(monkeypatch):
@@ -80,3 +83,41 @@ def test_final_seeds_are_new_and_need_confirmation(monkeypatch):
     monkeypatch.setattr(final, "run_all", lambda *a: pytest.fail("the final seeds were run"))
     with pytest.raises(SystemExit):
         final.main()
+
+
+def test_holm_matches_hand_computation():
+    # sorted 0.005, 0.01, 0.03, 0.04 -> times 4, 3, 2, 1 -> kept from decreasing
+    assert holm([0.01, 0.04, 0.03, 0.005]) == pytest.approx([0.03, 0.06, 0.06, 0.02])
+    assert holm([0.5, 0.9]) == [1.0, 1.0]
+
+
+def test_p_values_come_from_a_paired_t_test():
+    a, b = np.array([0.8, 0.7, 0.9, 0.85]), np.array([0.7, 0.72, 0.8, 0.8])
+    assert interval(list(a - b))["p"] == pytest.approx(stats.ttest_rel(a, b).pvalue)
+    assert interval([0.0, 0.0, 0.0])["p"] == 1.0  # identical variants, not NaN
+
+
+def test_streams_are_averaged_within_each_seed_first():
+    rows = []
+    for seed, gain in enumerate([0.1, 0.3]):
+        for i, (kind, severity) in enumerate(final.STREAMS):
+            level = 0.5 + 0.01 * i
+            extra = gain * (i % 2) if kind in ("abrupt", "gradual") else 99  # must be ignored
+            for variant, value in (("C", level + extra), ("A", level)):
+                rows.append(dict(variant=variant, seed=seed, minority_ratio=0.01, drift=kind,
+                                 severity=severity, gmean_after=value))  # fmt: skip
+    result = final.across_drifts(rows, "C", "A", 0.01, "gmean_after")
+    assert result["differences"] == pytest.approx([0.05, 0.15])  # half the streams gain
+
+
+def test_families_have_ten_and_six_comparisons():
+    assert [2 * len(p) for p in list(final.FAMILIES.values())[:2]] == [10, 6]
+
+
+def test_final_run_needs_a_clean_commit(monkeypatch, tmp_path):
+    class Dirty:
+        stdout = " M file.py"
+
+    monkeypatch.setattr(final.subprocess, "run", lambda *a, **k: Dirty)
+    with pytest.raises(SystemExit):
+        final.record_provenance(tmp_path, rehearsal=False)

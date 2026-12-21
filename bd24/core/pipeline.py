@@ -108,6 +108,7 @@ MEMBER_MIX = (
 # Step 3 variants. F needs a TrueChangeTrigger, which lives outside the core, and
 # E a fixed_schedule. E never repeats a replacement, or it would exceed its count.
 VARIANTS = {
+    "N": dict(voting="recall", oversample_ratio=None),
     "A": dict(voting="recall"),
     "A10": dict(voting="recall", recent_capacity=10),
     "B": dict(voting="uniform", on_alarm="replace", detector="adwin"),
