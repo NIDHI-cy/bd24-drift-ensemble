@@ -1,0 +1,60 @@
+"""Recovery time after a known drift."""
+
+from dataclasses import dataclass
+
+import numpy as np
+
+
+@dataclass(frozen=True)
+class Recovery:
+    """`records` is None unless the status is "recovered" or "no_drop".
+
+    recovered      G-mean fell below the target, then came back and held
+    no_drop        G-mean never fell below the target (records = 0)
+    not_recovered  G-mean fell and did not come back before the segment ended
+    no_baseline    G-mean was 0 or undefined before the drift: nothing to recover to
+    """
+
+    status: str
+    records: int | None
+
+
+def recovery_time(
+    gmean,
+    start: int,
+    end: int | None = None,
+    baseline_window: int = 1000,
+    threshold: float = 0.95,
+    hold: int = 500,
+) -> Recovery:
+    """Records from drift `start` until G-mean is back at the target and holds.
+
+    The target is `threshold` times the mean G-mean over the `baseline_window`
+    records before the drift. "Holds" means `hold` consecutive records at or
+    above it. Pass the next drift's start as `end` so drifts are not mixed.
+
+    The G-mean must first fall below the target: a faded metric stays high for
+    a while after a drift, and counting that as recovery would report 0.
+    """
+    gmean = np.asarray(gmean, dtype=float)
+    end = len(gmean) if end is None else end
+    if not 0 < start < end <= len(gmean):
+        raise ValueError("need 0 < start < end <= len(gmean)")
+    if hold < 1 or baseline_window < 1:
+        raise ValueError("hold and baseline_window must be at least 1")
+
+    before = gmean[max(0, start - baseline_window) : start]
+    before = before[~np.isnan(before)]
+    if len(before) == 0 or before.mean() == 0:
+        return Recovery("no_baseline", None)
+
+    good = gmean[start:end] >= threshold * before.mean()
+    if good.all():
+        return Recovery("no_drop", 0)
+
+    run = 0
+    for i in range(int(np.argmin(good)), len(good)):  # argmin = first False
+        run = run + 1 if good[i] else 0
+        if run == hold:
+            return Recovery("recovered", i - hold + 1)
+    return Recovery("not_recovered", None)

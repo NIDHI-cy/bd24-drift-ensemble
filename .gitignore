@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+.venv/
+build/
+dist/
+
+# Datasets, checkpoints and full run outputs (small result CSVs in results/ are kept)
+data/
+!bd24/data/
+runs/
+checkpoints/
+*.parquet
+
+# Local settings
+.env
+.claude/settings.local.json
