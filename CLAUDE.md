@@ -62,7 +62,11 @@ Design, component definitions and build order are in `docs/ARCHITECTURE.md`. Rea
 
 ## Status
 
-Build steps 1 (synthetic stream, drift injection, metrics, recovery time) and 2 (ensemble, voting, oversampling, local runner) are done. Step 3 (drift detectors and member replacement) is in progress on branch `step-3-drift-replacement`; Parts 0 to 3 (detectors, member replacement, runner and event log) are done. Next are the final runs on seeds 100-114, under the approved `docs/ANALYSIS_PLAN.md` (tag `step-3-final-plan`); change nothing the plan covers. Known results: members are near-copies, so recall voting and even the ensemble itself add nothing yet. In the Part 2 pilot, replacing members added nothing beyond clearing old rows (C no better than H), and one fixed mix of varied members (V1-V4) performed worse, possibly because its members were weaker; do not try a second. See "Ensemble members" and "Pilot of the Step 3 variants" in `docs/ARCHITECTURE.md`.
+Build steps 1 to 3 are done (branch `step-3-drift-replacement`). The final synthetic run on seeds 100-114 was made once at tag `step-3-final-plan`; results are in `docs/RESULTS_STEP3.md`. Do not rerun it or change settings because of it.
+
+Main finding: at 0.2% minority, reacting to drift helps (C beats A), but the gain comes from clearing old rows. Replacing members (C against H) and recall voting (C against B) add nothing, because members are near-copies. At 1% nothing differs in practice. One fixed mix of varied members (V1-V4) performed worse, possibly because its members were weaker; do not try a second.
+
+Next is step 4, the real datasets and the batch KD-tree baseline. `docs/STEP4_PLAN.md` is a proposal: do not start before the user approves it.
 
 Seeds 0-7 are for tuning and 20-27 for validation. Report final results on seeds 100 and up only.
 

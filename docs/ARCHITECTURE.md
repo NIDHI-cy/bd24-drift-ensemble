@@ -209,6 +209,10 @@ Step 3 variants, all with 1,000-row batches, 1:1 oversampling and a 100-row mino
 | H | ADWIN: clear old rows only | Recall |
 | S | One SGD model; ADWIN: clear old rows, replace the model | n/a |
 
+### Final results of Step 3
+
+See `RESULTS_STEP3.md`.
+
 ### Pilot of the Step 3 variants
 
 Tuning seeds 0-7 only, so these are **not final results** (`bd24/eval/pilot.py`, `results/part2_*.csv`). Mean paired difference in the primary metric, G-mean after the drift, and seeds won out of 8. Positive is better for the first variant. All variants include the look-back limit.

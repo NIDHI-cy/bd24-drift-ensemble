@@ -1,0 +1,15 @@
+{
+  "commit": "08e637032183a077affb7faf6dac8f5fa41217e1",
+  "tags": [
+    "step-3-final-plan"
+  ],
+  "rehearsal": false,
+  "python": "3.10.0",
+  "platform": "Windows-10-10.0.26300-SP0",
+  "packages": {
+    "numpy": "2.2.6",
+    "scipy": "1.15.3",
+    "scikit-learn": "1.7.2",
+    "river": "0.22.0"
+  }
+}
