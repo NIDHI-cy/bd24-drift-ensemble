@@ -26,12 +26,16 @@ def recovery_time(
     baseline_window: int = 1000,
     threshold: float = 0.95,
     hold: int = 500,
+    baseline: float | None = None,
 ) -> Recovery:
     """Records from drift `start` until G-mean is back at the target and holds.
 
     The target is `threshold` times the mean G-mean over the `baseline_window`
     records before the drift. "Holds" means `hold` consecutive records at or
     above it. Pass the next drift's start as `end` so drifts are not mixed.
+
+    Pass one shared `baseline` when comparing methods: against its own pre-drift
+    mean, a method that starts lower has an easier target.
 
     The G-mean must first fall below the target: a faded metric stays high for
     a while after a drift, and counting that as recovery would report 0.
@@ -43,12 +47,12 @@ def recovery_time(
     if hold < 1 or baseline_window < 1:
         raise ValueError("hold and baseline_window must be at least 1")
 
-    before = gmean[max(0, start - baseline_window) : start]
-    before = before[~np.isnan(before)]
-    if len(before) == 0 or before.mean() == 0:
+    if baseline is None:
+        baseline = _mean_before(gmean, start, baseline_window)
+    if not baseline > 0:  # 0 or NaN
         return Recovery("no_baseline", None)
 
-    good = gmean[start:end] >= threshold * before.mean()
+    good = gmean[start:end] >= threshold * baseline
     if good.all():
         return Recovery("no_drop", 0)
 
@@ -60,18 +64,45 @@ def recovery_time(
     return Recovery("not_recovered", None)
 
 
-def gmean_lost(gmean, start: int, rows: int, baseline_window: int = 1000) -> float:
+def _mean_before(gmean: np.ndarray, start: int, window: int) -> float:
+    before = gmean[max(0, start - window) : start]
+    before = before[~np.isnan(before)]
+    return float(before.mean()) if len(before) else float("nan")
+
+
+def gmean_lost(
+    gmean, start: int, rows: int, baseline_window: int = 1000, baseline: float | None = None
+) -> float:
     """Total G-mean lost in the `rows` records from drift `start`.
 
     The sum of (pre-drift mean - G-mean), counting only records below the
     pre-drift mean. Unlike recovery time it also measures how deep the drop is,
     which matters for gradual drift. NaN if there is no pre-drift G-mean.
+    Pass one shared `baseline` when comparing methods, as in recovery_time.
     """
     gmean = np.asarray(gmean, dtype=float)
     if rows < 1 or baseline_window < 1 or not 0 < start <= len(gmean) - rows:
         raise ValueError("need baseline_window >= 1 and `rows` >= 1 records from start")
-    before = gmean[max(0, start - baseline_window) : start]
-    before = before[~np.isnan(before)]
-    if len(before) == 0:
-        return float("nan")
-    return float(np.maximum(before.mean() - gmean[start : start + rows], 0).sum())
+    if baseline is None:
+        baseline = _mean_before(gmean, start, baseline_window)
+    return float(np.maximum(baseline - gmean[start : start + rows], 0).sum())
+
+
+def gmean_levels(gmean, start: int, rows: int, baseline_window: int = 1000) -> dict[str, float]:
+    """Raw G-mean levels around a drift. No level depends on another one.
+
+    after    mean over the `rows` records from the drift: the primary metric
+    before   mean over the `baseline_window` records before the drift
+    lowest   minimum over the same records as `after`
+    overall  mean over the whole stream, without unscored records
+    """
+    gmean = np.asarray(gmean, dtype=float)
+    if rows < 1 or baseline_window < 1 or not 0 < start <= len(gmean) - rows:
+        raise ValueError("need baseline_window >= 1 and `rows` >= 1 records from start")
+    after = gmean[start : start + rows]
+    return dict(
+        after=float(after.mean()),
+        before=_mean_before(gmean, start, baseline_window),
+        lowest=float(after.min()),
+        overall=float(np.nanmean(gmean)),
+    )

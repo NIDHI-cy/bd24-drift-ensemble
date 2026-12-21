@@ -12,7 +12,7 @@ from bd24.core.replacement import ReplacementPolicy, worst_members
 from bd24.core.voting import MemberRecalls
 from bd24.data.drift import DriftEvent, inject_drift
 from bd24.data.synthetic import make_stream
-from bd24.eval.pilot import signed_minority
+from bd24.eval.experiment import signed_minority
 from bd24.eval.reference import TrueChangeTrigger
 
 NAN = float("nan")
@@ -310,9 +310,8 @@ def test_core_never_uses_true_positions():
 
 
 def test_signed_change_error_counts_lost_or_kept_minority_records():
-    y = np.zeros(100, dtype=int)
-    y[[40, 45, 50, 55, 60]] = 1
-    assert signed_minority(y, 50, 50) == 0
-    assert signed_minority(y, 48, 50) == 0  # dated at the first new record: none lost
-    assert signed_minority(y, 50, 56) == 2
-    assert signed_minority(y, 50, 45) == -1
+    minority = np.array([40, 45, 50, 55, 60])
+    assert signed_minority(minority, 50, 50) == 0
+    assert signed_minority(minority, 48, 50) == 0  # dated at the first new record: none lost
+    assert signed_minority(minority, 50, 56) == 2
+    assert signed_minority(minority, 50, 45) == -1
