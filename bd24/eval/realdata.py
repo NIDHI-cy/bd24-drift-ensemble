@@ -333,6 +333,74 @@ def report(folder: Path, seeds, prefix: str) -> list[dict]:
     return rows
 
 
+def retrain_rule(rows: list[dict]) -> dict:
+    """The fixed rule: 200 batches only if, on both CIC-IDS2017 runs, post-drift
+    G-mean is within 0.005 of 50's and every per-block recall within 0.02."""
+    out = {}
+    for stream in ("cic_natural", "cic_thinned"):
+        a = next(r for r in rows if r["stream"] == stream and r["variant"] == "KF50")
+        b = next(r for r in rows if r["stream"] == stream and r["variant"] == "KF200")
+        blocks = [k for k in a if k.startswith("recall[")]
+        gap = abs(a["post_drift_gmean"] - b["post_drift_gmean"])
+        worst = max(abs(a[k] - b[k]) for k in blocks)
+        out[stream] = dict(post_drift_gap=gap, max_block_recall_gap=worst,
+                           worst_block=max(blocks, key=lambda k: abs(a[k] - b[k]))[7:-1], passes=gap <= 0.005 + 1e-12 and worst <= 0.02 + 1e-12)  # fmt: skip
+    out["use_200"] = all(v["passes"] for v in out.values())
+    return out
+
+
+def tables(rows: list[dict], folder: Path, seeds) -> str:
+    def fmt(v, digits=3):
+        if v is None or (isinstance(v, float) and np.isnan(v)):
+            return "-"
+        return f"{v:.{digits}f}" if isinstance(v, float) else str(v)
+
+    def table(title, columns, subset, names=None):
+        lines = ["", f"### {title}", "", "| Variant | " + " | ".join(names or columns) + " |", "|---" * (len(columns) + 1) + "|"]
+        lines += ["| " + r["variant"] + " | " + " | ".join(fmt(r.get(c)) for c in columns) + " |" for r in subset]
+        return lines
+
+    out = ["# Step 4 pilot (replay seed 0)", ""]
+    errors = [r for r in rows if r.get("error")]
+    out.append(f"Errors: {len(errors)}." + "".join(f"\n- {r['stream']} {r['variant']}: {r['error']}" for r in errors))
+    for seed in seeds:
+        for stream in STREAMS:
+            meta, subset = load_meta(folder, stream, seed), [r for r in rows if r["stream"] == stream and not r.get("error")]
+            if not subset:
+                continue
+            y, warm = meta["y"], meta["warmup"]
+            out += ["", f"## {stream}", "",
+                    f"{meta['rows']:,} rows, warm-up {warm:,} ({int(y[:warm].sum()):,} positives), scored positives {int(y[warm:].sum()):,}."
+                    + (f" Drift at row {meta['drift_row']:,}, features {meta['drift_features']}, cosine {meta['cosine']:.2f}." if meta.get("injected") else "")]  # fmt: skip
+            main = ["prequential_gmean", "positive_recall", "fpr"]
+            if stream.startswith("cic"):
+                main += ["post_drift_gmean", "fpr_benign_stretches", "first_gmean", "first_recall", "first_fpr", "blocks_with_alarm"]
+            main += ["alarms", "replacements"]
+            out += table("Scores", main, subset)
+            if stream in CONTROL:
+                control = {r["variant"]: r for r in rows if r["stream"] == CONTROL[stream]}
+                for r in subset:
+                    c = control.get(r["variant"], {})
+                    r["control_after"], r["lost_after"] = c.get("gmean_after"), (c.get("gmean_after", np.nan) - r["gmean_after"])
+                out += table("Injected drift beside the uninjected control",
+                             ["gmean_before", "gmean_after", "control_after", "lost_after", "gmean_rest", "recovery_status", "recovery_positives"],
+                             subset, ["G-mean before", "after", "control after", "lost to drift", "after to end", "recovery", "positives to recover"])  # fmt: skip
+            if stream in ("cic_natural", "cic_thinned"):
+                blocks = [k for k in subset[0] if k.startswith("recall[")]
+                out += table("Attack recall per block", blocks, subset, [b[7:-1] for b in blocks])
+            out += table("Runtime", ["total_seconds", "initial_seconds", "retrain_seconds", "rows_per_second", "ms_per_batch", "ms_per_batch_p95", "peak_memory_gb"],
+                         subset, ["total s", "warm-up training s", "retraining s", "rows/s", "ms/batch", "ms/batch p95", "peak GB"])  # fmt: skip
+    return "\n".join(out) + "\n"
+
+
+def estimate(rows: list[dict], workers: int, replays: int = 15) -> dict:
+    """Full-run time from the pilot: all runs of one replay, times the replays,
+    spread over `workers` (never shorter than the longest single run)."""
+    seconds = [r["total_seconds"] for r in rows if not r.get("error") and r["variant"] != "KF200"]
+    cpu = sum(seconds) * replays
+    return dict(cpu_hours=cpu / 3600, wall_hours=max(cpu / workers, max(seconds)) / 3600, workers=workers)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("stage", choices=["pilot", "report"])
@@ -343,7 +411,18 @@ def main() -> None:
     if args.stage == "pilot":
         build_all(folder, seeds, min(args.workers, 3))  # building holds a whole dataset in memory
         run_all(folder, seeds, args.workers)
-    report(folder, seeds, "step4_pilot")
+    rows = report(folder, seeds, "step4_pilot")
+    text = tables(rows, folder, seeds)
+    if any(r["variant"] == "KF200" for r in rows):
+        rule = retrain_rule(rows)
+        text += "\n## Retraining interval rule\n\n" + "\n".join(
+            f"- {k}: post-drift G-mean gap {v['post_drift_gap']:.4f}, largest per-block recall gap {v['max_block_recall_gap']:.4f} ({v['worst_block']}): {'passes' if v['passes'] else 'fails'}"
+            for k, v in rule.items() if k != "use_200") + f"\n- Decision: {'200' if rule['use_200'] else '50'} batches.\n"  # fmt: skip
+    for w in (2, 3):
+        e = estimate(rows, w)
+        text += f"\nFull run (15 replays, without KF200): {e['cpu_hours']:.1f} CPU hours, about {e['wall_hours']:.1f} hours with {w} workers."
+    Path("results/step4_pilot.md").write_text(text + "\n", encoding="utf-8")
+    print(text)
 
 
 if __name__ == "__main__":

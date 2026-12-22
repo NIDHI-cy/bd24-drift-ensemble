@@ -80,7 +80,7 @@ N, A, A10, B, C, D, E, H, S and the KD-tree baselines. F and G are left out.
 ## Reporting
 
 - Ranges and paired differences across replays, not p-values.
-- About 167 frauds on each side of the credit-card drift cannot reveal small effects; this is stated with the results.
+- About 145 to 167 frauds on each side of the credit-card drift (167 with all rows, 145 in the pilot replay, which keeps 90% of the rows after skipping up to 10% at the start) cannot reveal small effects; this is stated with the results.
 - **CIC-IDS2017 metrics:** per-block attack recall, false-positive rate in benign stretches, and prequential G-mean.
 
 ## Replays
@@ -148,4 +148,8 @@ Planned: every 50 batches. On the pilot replay, the retrained SMOTE + forest als
 
 Otherwise they use 50 and accept about 11 hours. The training window is never shrunk to save time.
 
-**Result:** (filled in after the pilot)
+**Result (pilot, replay seed 0):** 200 fails on both runs, so the full runs use 50.
+- Natural: post-drift G-mean 0.145 against 0.247 (gap 0.102); largest per-block recall gap 0.938 (SSH-Patator).
+- Thinned: post-drift G-mean 0.179 against 0.473 (gap 0.295); largest per-block recall gap 1.000 (Web Attack - Brute Force).
+
+The pilot's runtime estimate for 50 batches is about 21 hours with 2 workers, not 11 (see `results/step4_pilot.md`), because only 2 workers fit in this machine's free memory.

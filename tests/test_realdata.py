@@ -88,3 +88,23 @@ def test_peak_memory_is_measured():
     before = rd.peak_memory_gb()
     block = np.ones(50_000_000, dtype=np.uint8)  # 50 MB
     assert block.sum() and rd.peak_memory_gb() >= before + 0.04 and before > 0.01
+
+
+def test_retrain_rule_needs_both_runs_within_limits():
+    def rows(gap, block_gap):
+        out = []
+        for stream in ("cic_natural", "cic_thinned"):
+            out += [dict(stream=stream, variant="KF50", post_drift_gmean=0.8, **{"recall[x]": 0.5}),
+                    dict(stream=stream, variant="KF200", post_drift_gmean=0.8 - gap, **{"recall[x]": 0.5 + block_gap})]  # fmt: skip
+        return out
+
+    assert rd.retrain_rule(rows(0.004, 0.02))["use_200"]
+    assert not rd.retrain_rule(rows(0.006, 0.0))["use_200"]
+    assert not rd.retrain_rule(rows(0.0, 0.03))["use_200"]
+
+
+def test_estimate_is_never_shorter_than_the_longest_run():
+    rows = [dict(variant="A", total_seconds=3600.0), dict(variant="KF50", total_seconds=36000.0),
+            dict(variant="KF200", total_seconds=1e9)]  # fmt: skip
+    e = rd.estimate(rows, workers=100, replays=1)
+    assert e["cpu_hours"] == 11 and e["wall_hours"] == 10
