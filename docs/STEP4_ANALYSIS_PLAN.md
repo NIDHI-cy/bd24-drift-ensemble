@@ -130,7 +130,7 @@ All are computed from saved predictions by one function (`bd24/eval/realdata.py`
 - **Retraining time:** for the baselines, the refits; for the methods, the time of batches with a member replacement.
 - Throughput: scored rows per second of total time.
 - Time per batch: mean and 95th percentile, including any retraining done in that batch.
-- All runs use the same machine, one thread each (OMP_NUM_THREADS=1), with 5 runs at once.
+- All runs use the same machine, one thread each (OMP_NUM_THREADS=1), with 2 runs at once, each in a fresh process. Peak memory is logged per run. (A first attempt with 5 at once ran out of memory: other programs leave about 5 GB free. Its timings were invalid and it was discarded.)
 
 ## Variant E's schedule
 

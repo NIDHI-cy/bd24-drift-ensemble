@@ -82,3 +82,9 @@ def test_only_the_planned_variants_run():
     assert "KF200" in rd.variants_for("cic_natural") and "KF200" not in rd.variants_for("credit_drift")
     assert "KF50" not in rd.variants_for("cic_thinned_drift")
     assert not {"F", "G"} & set(rd.variants_for("credit_control"))
+
+
+def test_peak_memory_is_measured():
+    before = rd.peak_memory_gb()
+    block = np.ones(50_000_000, dtype=np.uint8)  # 50 MB
+    assert block.sum() and rd.peak_memory_gb() >= before + 0.04 and before > 0.01

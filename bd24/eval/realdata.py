@@ -11,6 +11,7 @@ by the same code. Positive class: attack or fraud.
 
 import argparse
 import json
+import multiprocessing
 import os
 import pickle
 import platform
@@ -123,6 +124,31 @@ def load_meta(folder: Path, stream: str, seed: int) -> dict:
         return pickle.load(f)
 
 
+def peak_memory_gb() -> float | None:
+    """Peak memory of this process so far (each task runs in a fresh process)."""
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        class Counters(ctypes.Structure):
+            _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD)] + [
+                (n, ctypes.c_size_t) for n in ("PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage",
+                                               "QuotaPagedPoolUsage", "QuotaPeakNonPagedPoolUsage",
+                                               "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage")]  # fmt: skip
+
+        counters = Counters()
+        counters.cb = ctypes.sizeof(Counters)
+        kernel32, psapi = ctypes.WinDLL("kernel32"), ctypes.WinDLL("psapi")
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(Counters), wintypes.DWORD]
+        if not psapi.GetProcessMemoryInfo(kernel32.GetCurrentProcess(), ctypes.byref(counters), counters.cb):
+            return None
+        return counters.PeakWorkingSetSize / 1e9
+    import resource
+
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6  # kilobytes on Linux
+
+
 def run_task(task: tuple[Path, str, str, int]) -> str:
     """One variant on one replay; the result is saved, errors are recorded."""
     folder, stream, variant, seed = task
@@ -161,7 +187,8 @@ def run_task(task: tuple[Path, str, str, int]) -> str:
         record |= dict(total_seconds=total, batch_seconds=batch_seconds)
     except Exception:  # recorded and reported, never hidden
         record["error"] = traceback.format_exc()
-    record |= dict(machine=platform.processor(), cores=os.cpu_count(), threads=os.environ.get("OMP_NUM_THREADS"))
+    record |= dict(machine=platform.processor(), cores=os.cpu_count(), threads=os.environ.get("OMP_NUM_THREADS"),
+                   workers=os.environ.get("BD24_WORKERS"), peak_memory_gb=peak_memory_gb())
     with open(out, "wb") as f:
         pickle.dump(record, f)
     status = "ERROR" if record["error"] else f"{record['total_seconds']:.0f}s"
@@ -263,7 +290,8 @@ def score_run(meta: dict, record: dict) -> dict:
     row |= dict(alarms=len(record["alarms"]), replacements=len(record["replacements"]),
                 total_seconds=record["total_seconds"], initial_seconds=record["initial_seconds"],
                 retrain_seconds=record["retrain_seconds"], rows_per_second=int(scored.sum()) / record["total_seconds"],
-                ms_per_batch=1000 * float(seconds.mean()), ms_per_batch_p95=1000 * float(np.percentile(seconds, 95)))  # fmt: skip
+                ms_per_batch=1000 * float(seconds.mean()), ms_per_batch_p95=1000 * float(np.percentile(seconds, 95)),
+                peak_memory_gb=record.get("peak_memory_gb"), workers=record.get("workers"))  # fmt: skip
     return row
 
 
@@ -284,8 +312,10 @@ def build_all(folder: Path, seeds, workers: int) -> None:
 
 
 def run_all(folder: Path, seeds, workers: int) -> None:
-    with ProcessPoolExecutor(workers) as pool:
-        for message in pool.map(run_task, tasks_for(folder, seeds)):
+    """A fresh process per task, so its peak memory is its own."""
+    os.environ["BD24_WORKERS"] = str(workers)
+    with multiprocessing.Pool(workers, maxtasksperchild=1) as pool:
+        for message in pool.imap(run_task, tasks_for(folder, seeds)):
             print(message, flush=True)
 
 
@@ -307,7 +337,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("stage", choices=["pilot", "report"])
     parser.add_argument("which", nargs="?", default="pilot")
-    parser.add_argument("--workers", type=int, default=5)
+    parser.add_argument("--workers", type=int, default=2)
     args = parser.parse_args()
     folder, seeds = DATA / "step4_pilot", (0,)
     if args.stage == "pilot":

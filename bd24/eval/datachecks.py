@@ -181,6 +181,34 @@ def extra_checks() -> dict:
     return out
 
 
+FLAGGED = ("Bwd RST Flags", "Down/Up Ratio")
+
+
+def feature_auc_by_type() -> str:
+    """Description only: AUC of each flagged feature, each attack type against all
+    benign flows of the full natural stream. Nothing is changed because of it."""
+    from sklearn.metrics import roc_auc_score
+
+    data = load_cicids2017()
+    benign = data.y == 0
+    lines = ["# Flagged features by attack type (description only)", "",
+             "AUC of the feature alone, each attack type against all benign flows of the full stream, "
+             "as max(AUC, 1 - AUC); in brackets the direction: + if higher values mean attack. "
+             "No feature is removed or changed because of this table.", "",
+             "| Attack type | Flows | " + " | ".join(FLAGGED) + " |", "|---|---|" + "---|" * len(FLAGGED)]  # fmt: skip
+    for name in data.change_points():
+        attack = data.kind.to_numpy() == name
+        mask = benign | attack
+        cells = []
+        for column in FLAGGED:
+            values = data.X[column].to_numpy(dtype=float)[mask]
+            values = np.where(np.isfinite(values), values, np.nanmedian(values[np.isfinite(values)]))
+            auc = roc_auc_score(attack[mask], values)
+            cells.append(f"{max(auc, 1 - auc):.3f} ({'+' if auc >= 0.5 else '-'})")
+        lines.append(f"| {name} | {int(attack.sum()):,} | " + " | ".join(cells) + " |")
+    return "\n".join(lines) + "\n"
+
+
 def main() -> None:
     cic, credit = cic_checks(), credit_checks()
     Path("results").mkdir(exist_ok=True)
@@ -198,7 +226,11 @@ def write_report() -> None:
 if __name__ == "__main__":
     import sys
 
-    if sys.argv[1:] == ["extra"]:
+    if sys.argv[1:] == ["features"]:
+        text = feature_auc_by_type()
+        Path("results/step4_feature_auc.md").write_text(text, encoding="utf-8")
+        print(text)
+    elif sys.argv[1:] == ["extra"]:
         result = extra_checks()
         Path("results/step4_data_checks_extra.json").write_text(json.dumps(result, indent=2, default=str))
         print(json.dumps(result, indent=1, default=str))
