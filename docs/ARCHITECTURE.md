@@ -284,7 +284,7 @@ bd24/
   core/        ensemble.py  voting.py  detectors.py  replacement.py
                oversampling.py  metrics.py  pipeline.py
   data/        synthetic.py  datasets.py  prepare.py  drift.py
-  baselines/   kdtree.py
+  baselines/   kdtree.py  batch.py
   runners/     local.py  spark.py  producer.py
   eval/        recovery.py  headroom.py  detection.py  reference.py
                experiment.py  pilot.py  final.py  datachecks.py

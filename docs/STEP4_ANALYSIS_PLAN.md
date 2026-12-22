@@ -41,7 +41,33 @@ Decided before any real-data model was run. It will be completed before the pilo
 - **Main: KD-tree SMOTE + random forest**, the base paper's own pairing: leaf size 64, k = 5.
 - **Extra: KD-tree SMOTE + KD-tree classifier**, labelled as our combination.
 - The oversampled class is the smaller class of the training data, as in our method, while attack or fraud stays the positive class.
-- Each is run **frozen** (trained once on the warm-up) and **retrained** periodically on rows whose labels have been seen. The interval and window are fixed in step (b), before any real-data result.
+- Each is run **frozen** (trained once on the warm-up) and **retrained** periodically on rows whose labels have been seen. Both start from the same model, trained on the whole warm-up.
+- **Retraining:** every 50 batches (50,000 rows), on the latest labelled rows, as many as the warm-up has (458,000 for CIC-IDS2017, 57,000 for credit card). A retraining is skipped if the window lacks a class. Fixed before any real-data result; see the runtime note in step (b).
+- **Implementation:** a Python reimplementation of the paper's Algorithms 1-4 (`bd24/baselines/kdtree.py`), checked against the authors' Scala code (github.com/fsleeman/spark-knn, Apache-2.0); no code was copied. Settings not stated in the paper:
+  - **Random forest:** Spark ML's defaults (20 trees, depth 5, square root of the features per split, bootstrap), since the paper names none.
+  - **KD-tree classifier:** leaf size 100, the authors' code default and one of the paper's tested values.
+  - **Ties** among the k = 5 votes (only in leaves with fewer than 5 records) go to the positive class.
+- **Two departures:**
+  - The paper uses only features with more than two distinct values for the SMOTE tree; its code uses all features. We follow the paper.
+  - With the 25% buffer and the features taken in turn, the classifier's tree only ever splits on the first features (about 20 levels deep). That is the paper's algorithm, kept as it is.
+
+## Runtime of the KD-tree baselines (step b, single core)
+
+Measured on synthetic data shaped like the real data, alone on the machine:
+- CIC-IDS2017 scale: 458,000 rows, 79 features, 3,972 positives, balanced to about 908,000 rows.
+  - Forest: fit 165 s, predict 1.4 ms per 1,000 rows.
+  - KD-tree classifier: fit 54 s, predict 66 ms per 1,000 rows, 77 million stored row indices.
+  - Both peak at about 1.8 GB.
+- Step 3 stream (300,000 rows, 30 features, 0.2%, warm-up 60,000): the whole run took 14 s (forest, frozen), 137 s (forest, retrained), 14 s (KD-tree, frozen) and 24 s (KD-tree, retrained).
+
+Estimated per CIC-IDS2017 replay (1,642 scored batches, 33 fits when retrained):
+
+| Baseline | Frozen | Retrained |
+|---|---|---|
+| Forest | about 3 min | about 91 min |
+| KD-tree | about 3 min | about 31 min |
+
+That is about 2.1 hours per replay and run, so about 63 CPU hours for 15 replays of both CIC-IDS2017 runs. Memory allows about 6 workers at once (15.7 GB RAM), so about 11 hours. The credit-card runs are small (window of 57,000 rows).
 
 ## Variants
 
