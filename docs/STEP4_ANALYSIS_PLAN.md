@@ -1,4 +1,4 @@
-# Step 4 analysis plan (draft: decisions so far)
+# Step 4 analysis plan (fixed before the pilot)
 
 Decided before any real-data model was run. It will be completed before the pilot and committed before the full runs. Step 3 method settings are frozen; nothing is tuned on real data. Anything that cannot run unchanged is raised with the user first.
 
@@ -44,7 +44,11 @@ Decided before any real-data model was run. It will be completed before the pilo
 - Each is run **frozen** (trained once on the warm-up) and **retrained** periodically on rows whose labels have been seen. Both start from the same model, trained on the whole warm-up.
 - **Retraining:** every 50 batches (50,000 rows), on the latest labelled rows, as many as the warm-up has (458,000 for CIC-IDS2017, 57,000 for credit card). A retraining is skipped if the window lacks a class. Fixed before any real-data result; see the runtime note in step (b).
 - **Implementation:** a Python reimplementation of the paper's Algorithms 1-4 (`bd24/baselines/kdtree.py`), checked against the authors' Scala code (github.com/fsleeman/spark-knn, Apache-2.0); no code was copied. Settings not stated in the paper:
-  - **Random forest:** Spark ML's defaults (20 trees, depth 5, square root of the features per split, bootstrap), since the paper names none.
+  - **Random forest:** scikit-learn's `RandomForestClassifier` set to Spark ML's defaults (20 trees, depth 5, square root of the features per split, Gini impurity, bootstrap), since the paper names none. It is not Spark ML itself. Known differences:
+    - Spark bins each continuous feature into at most 32 candidate split points (`maxBins`); scikit-learn tries every threshold.
+    - Spark draws its bootstrap by Poisson sampling per record; scikit-learn samples records with replacement.
+    - The random numbers and the order of ties differ.
+    - Spark's trees run distributed on executors; ours run in one process.
   - **KD-tree classifier:** leaf size 100, the authors' code default and one of the paper's tested values.
   - **Ties** among the k = 5 votes (only in leaves with fewer than 5 records) go to the positive class.
 - **Two departures:**
@@ -79,6 +83,69 @@ N, A, A10, B, C, D, E, H, S and the KD-tree baselines. F and G are left out.
 - About 167 frauds on each side of the credit-card drift cannot reveal small effects; this is stated with the results.
 - **CIC-IDS2017 metrics:** per-block attack recall, false-positive rate in benign stretches, and prequential G-mean.
 
-## Still to fix before the pilot
+## Replays
 
-Replay variation, the injected CIC-IDS2017 run, the metrics windows, the KD-tree retraining schedule, and what to do about the two near-perfect single features (waiting for the user).
+Replay seed s (pilot: 0; final: 100-114) changes, identically for every variant:
+1. the start: a random 0-10% of the rows is skipped;
+2. the rows: a random 90% of the rest is kept, in order;
+3. the thinned run's sample of each attack type;
+4. the model seed of every variant.
+
+Warm-ups follow the rules above on the replay's own rows. The credit-card drift row is computed by the middle-fraud rule on the replay's own rows. The replays share most of their rows, so they are not independent samples.
+
+## Injected drift (credit card, and the small CIC-IDS2017 run)
+
+- **Method:** abrupt, from the drift row to the end. The 4 prepared features with the largest gap between the class means in the warm-up are rotated by one place (the Step 3 `apply_concept`).
+- **Severity:** set by this rule, not tuned. It is reported as the cosine between the class-mean gap before and after the rotation, measured on the warm-up.
+- The drift is synthetic.
+- **Credit card:** the uninjected control is the same replay without the rotation.
+- **Small CIC-IDS2017 run:** the thinned stream with this drift at its middle scored attack. Its control is the thinned run of the same replay. To keep it small, it runs the method variants and the frozen baselines only.
+
+## Metrics
+
+All are computed from saved predictions by one function (`bd24/eval/realdata.py`, `score_run`), for methods and baselines alike, on scored rows only (after the warm-up). The positive class is attack or fraud.
+
+**All streams:**
+- **Prequential G-mean:** G-mean of the recall of attacks (or frauds) and of benign rows, over all scored rows. Every row is predicted before it is used for training.
+- **Positive recall and false-positive rate** over all scored rows.
+
+**CIC-IDS2017:**
+- **Per-block attack recall:** recall over all scored flows of each attack type.
+- **Post-drift G-mean:**
+  - For each attack type, the G-mean over its first 100 scored flows (all of them if it has fewer), combining their recall with the benign rows' specificity in the same row span.
+  - These are averaged over the attack types.
+- **False-positive rate in benign stretches:** over scored batches that contain no attack.
+- **First-appearance scores:** attack recall, false-positive rate and G-mean on rows whose features and label have not occurred earlier in the replay. Same run, no retraining.
+- **Alarms:** an attack type counts as having an alarm if one falls between its first flow and the end of its 100-flow window. Other alarms are counted, but not called false.
+
+**Injected drift:**
+- **G-mean before and after:** G-mean over the 100 positives before the drift and the 100 after it, and from the drift to the end. Each is shown beside the same windows in the control run.
+- **Recovery time**, in positives after the drift:
+  - It is measured with the G-mean over the latest 50 positives and the benign rows among them.
+  - The run counts as recovered when this G-mean is back at 95% of the run's own G-mean before the drift, having fallen below it.
+  - Otherwise the result is "no drop" or "not recovered".
+
+**Runtime, every variant:**
+- Total time, initial training (warm-up) time and retraining time.
+- **Retraining time:** for the baselines, the refits; for the methods, the time of batches with a member replacement.
+- Throughput: scored rows per second of total time.
+- Time per batch: mean and 95th percentile, including any retraining done in that batch.
+- All runs use the same machine, one thread each (OMP_NUM_THREADS=1), with 5 runs at once.
+
+## Variant E's schedule
+
+E needs a fixed replacement schedule, which was matched to C on synthetic streams at 1% and 0.2%. Unchanged, the closest one is used:
+- 0.2% for credit card (0.17%) and the thinned runs;
+- 1% for the natural CIC-IDS2017 run, where attacks are 24% of rows and no matched schedule exists.
+
+This is flagged for review, not tuned.
+
+## Retraining interval of the forest baseline (rule fixed before the pilot)
+
+Planned: every 50 batches. On the pilot replay, the retrained SMOTE + forest also runs every 200 batches. The full runs use 200 only if, on both the natural and the thinned CIC-IDS2017 runs:
+- its post-drift G-mean is within 0.005 of the 50-batch version's, and
+- every per-block attack recall differs by at most 0.02.
+
+Otherwise they use 50 and accept about 11 hours. The training window is never shrunk to save time.
+
+**Result:** (filled in after the pilot)

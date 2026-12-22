@@ -140,3 +140,9 @@ def test_credit_drift_splits_scored_frauds_equally():
     y[90] = 1  # odd count: one more after
     row = datasets.credit_drift_row(y, warmup_rows=10)
     assert (y[10:row].sum(), y[row:].sum()) == (3, 4)
+
+
+def test_preparation_does_not_depend_on_chunk_size():
+    X = pd.DataFrame(np.random.default_rng(7).lognormal(size=(1000, 3)), columns=list("abc"))
+    p = Preparer("all").fit(X[:300])
+    np.testing.assert_array_equal(p.transform(X, chunk=7)[0], p.transform(X)[0])

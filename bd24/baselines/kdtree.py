@@ -28,7 +28,9 @@ N_AVERAGED = 5  # records averaged into one new record
 K = 5  # neighbours, as in all of the paper's experiments
 CLASSIFIER_LEAF = 100  # leaf size of the KD-tree classifier: the authors' code default
 BUFFER = 0.25  # share of a node's records copied into the other side
-# The paper names no random-forest settings, so Spark ML's defaults are used.
+# The paper names no random-forest settings, so scikit-learn is set to Spark ML's
+# defaults. It is not Spark ML: Spark bins continuous features (maxBins = 32) and
+# draws Poisson bootstraps; scikit-learn tries every threshold.
 FOREST = dict(n_estimators=20, max_depth=5, max_features="sqrt", bootstrap=True)
 
 

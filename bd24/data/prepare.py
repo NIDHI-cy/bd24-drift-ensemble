@@ -29,8 +29,17 @@ class Preparer:
         self.std_[self.std_ == 0] = 1.0  # constant only after the log
         return self
 
-    def transform(self, X: pd.DataFrame) -> tuple[np.ndarray, dict]:
-        """Prepared rows, and counts of the values replaced."""
+    def transform(self, X: pd.DataFrame, chunk: int = 200_000) -> tuple[np.ndarray, dict]:
+        """Prepared rows, and counts of the values replaced. Works in chunks of
+        rows to limit memory; the result does not depend on the chunk size."""
+        parts, counts = [], dict(infinite=0, missing=0)
+        for start in range(0, len(X), chunk):
+            part, c = self._transform(X.iloc[start : start + chunk])
+            parts.append(part)
+            counts = {k: counts[k] + c[k] for k in counts}
+        return (np.concatenate(parts) if parts else np.empty((0, len(self.columns_)), np.float32)), counts
+
+    def _transform(self, X: pd.DataFrame) -> tuple[np.ndarray, dict]:
         values = X[self.columns_].to_numpy(dtype=np.float64)
         bad_inf, bad_nan = np.isinf(values), np.isnan(values)
         counts = dict(infinite=int(bad_inf.sum()), missing=int(bad_nan.sum()))
