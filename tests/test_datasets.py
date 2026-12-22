@@ -101,3 +101,42 @@ def test_duplicates_and_label_conflicts_are_counted_not_removed():
     X = pd.DataFrame({"a": [1.0, 1.0, 1.0, 2.0], "b": [0.0, 0.0, 0.0, 0.0]})
     q = datasets._quality(X, np.array([0, 0, 1, 1]))
     assert (q["duplicate_rows"], q["duplicate_rows_positive"], q["rows_in_label_conflicts"]) == (1, 0, 3)
+
+
+def test_first_appearance_marks_only_the_first_copy():
+    X = pd.DataFrame({"a": [1.0, 2.0, 1.0, 1.0], "b": [0.0, 0.0, 0.0, 0.0]})
+    assert datasets.first_appearance(X, np.array([0, 0, 0, 1])).tolist() == [True, True, False, True]
+
+
+def make_blocks(n_benign_between=990):
+    kinds, y = [], []
+    for name, size in (("big", 500), ("small", 40)):
+        for i in range(size):  # attack rows spread evenly among benign ones
+            kinds += [""] * (n_benign_between // size) + [name]
+    kinds = pd.Series(kinds, name="kind")
+    y = (kinds != "").to_numpy().astype(int)
+    return datasets.Dataset(pd.DataFrame({"f": np.arange(len(y), dtype=float)}), y,
+                            pd.Series(np.arange(len(y))), kinds)  # fmt: skip
+
+
+def test_thinning_keeps_benign_and_about_one_percent_per_type():
+    data = make_blocks()
+    keep, kept = datasets.thin_attacks(data, seed=0)
+    assert keep[data.y == 0].all()
+    assert kept["small"] == dict(flows=40, kept=40)  # under 100 flows: kept whole
+    rows = np.flatnonzero(data.kind.to_numpy() == "big")
+    benign = int((data.y[rows[0] : rows[-1] + 1] == 0).sum())
+    assert kept["big"]["kept"] == round(benign / 99) and kept["big"]["kept"] / (benign + kept["big"]["kept"]) == pytest.approx(0.01, abs=1e-3)
+    again, _ = datasets.thin_attacks(data, seed=0)
+    other, _ = datasets.thin_attacks(data, seed=1)
+    assert (again == keep).all() and (other != keep).any()
+
+
+def test_credit_drift_splits_scored_frauds_equally():
+    y = np.zeros(100, dtype=int)
+    y[[2, 30, 40, 50, 60, 70, 80]] = 1  # row 2 is in warm-up
+    row = datasets.credit_drift_row(y, warmup_rows=10)
+    assert row == 51 and y[10:row].sum() == 3 == y[row:].sum()
+    y[90] = 1  # odd count: one more after
+    row = datasets.credit_drift_row(y, warmup_rows=10)
+    assert (y[10:row].sum(), y[row:].sum()) == (3, 4)

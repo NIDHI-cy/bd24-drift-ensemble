@@ -1,0 +1,161 @@
+{
+  "single_feature": {
+    "metric": "AUC of the feature alone, max(AUC, 1 - AUC)",
+    "rows": 458000,
+    "attacks": 3972,
+    "top10": [
+      [
+        "Bwd RST Flags",
+        0.9953745161215596
+      ],
+      [
+        "Down/Up Ratio",
+        0.990392082437281
+      ],
+      [
+        "RST Flag Count",
+        0.9602647137892513
+      ],
+      [
+        "Fwd PSH Flags",
+        0.9575161005282371
+      ],
+      [
+        "Packet Length Mean",
+        0.9551364809953428
+      ],
+      [
+        "Average Packet Size",
+        0.9551364809953428
+      ],
+      [
+        "Subflow Fwd Bytes",
+        0.953394974194111
+      ],
+      [
+        "Packet Length Max",
+        0.9520172168578784
+      ],
+      [
+        "Fwd Packet Length Mean",
+        0.9519146588671912
+      ],
+      [
+        "Fwd Segment Size Avg",
+        0.9519146588671912
+      ]
+    ],
+    "near_perfect": [
+      "Bwd RST Flags",
+      "Down/Up Ratio"
+    ]
+  },
+  "no_attack_batches_after_warmup": {
+    "natural": {
+      "0%": 835,
+      ">0-50%": 288,
+      ">50%": 519,
+      "batches": 1642
+    },
+    "thinned_seed0": {
+      "warmup_rows": 455000,
+      "rows": 1598782,
+      "attacks": 4237,
+      "0%": 864,
+      ">0-50%": 280,
+      ">50%": 0,
+      "batches": 1144
+    }
+  },
+  "thinned_kept_seed0": {
+    "FTP-Patator": {
+      "flows": 3972,
+      "kept": 612
+    },
+    "SSH-Patator": {
+      "flows": 2961,
+      "kept": 779
+    },
+    "DoS Slowloris": {
+      "flows": 3859,
+      "kept": 190
+    },
+    "DoS Slowhttptest": {
+      "flows": 1740,
+      "kept": 205
+    },
+    "DoS Hulk": {
+      "flows": 158468,
+      "kept": 132
+    },
+    "DoS GoldenEye": {
+      "flows": 7567,
+      "kept": 61
+    },
+    "Heartbleed": {
+      "flows": 11,
+      "kept": 11
+    },
+    "Web Attack - Brute Force": {
+      "flows": 73,
+      "kept": 73
+    },
+    "Web Attack - XSS": {
+      "flows": 18,
+      "kept": 18
+    },
+    "Web Attack - SQL Injection": {
+      "flows": 13,
+      "kept": 13
+    },
+    "Infiltration - Portscan": {
+      "flows": 71767,
+      "kept": 803
+    },
+    "Infiltration": {
+      "flows": 36,
+      "kept": 36
+    },
+    "Botnet": {
+      "flows": 736,
+      "kept": 513
+    },
+    "Portscan": {
+      "flows": 159066,
+      "kept": 624
+    },
+    "DDoS": {
+      "flows": 95144,
+      "kept": 167
+    }
+  },
+  "first_appearance_after_warmup": {
+    "rows": 1283421,
+    "attacks": 278335,
+    "benign": 1005086,
+    "per_type": {
+      "FTP-Patator": 0,
+      "SSH-Patator": 2961,
+      "DoS Slowloris": 3859,
+      "DoS Slowhttptest": 1740,
+      "DoS Hulk": 158468,
+      "DoS GoldenEye": 7567,
+      "Heartbleed": 11,
+      "Web Attack - Brute Force": 73,
+      "Web Attack - XSS": 18,
+      "Web Attack - SQL Injection": 13,
+      "Infiltration - Portscan": 6127,
+      "Infiltration": 36,
+      "Botnet": 736,
+      "Portscan": 1582,
+      "DDoS": 95144
+    }
+  },
+  "credit_drift": {
+    "row": 151463,
+    "hour": 26.544444444444444,
+    "frauds_before": 167,
+    "frauds_after": 168,
+    "first_appearance_frauds_scored": 316
+  }
+}

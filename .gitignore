@@ -20,3 +20,9 @@ checkpoints/
 
 # Rehearsals of the final experiments, not results
 results/rehearsal_*
+
+# Raw and prepared datasets (kept in BD24_DATA, outside the repository; see docs/DATA.md)
+*.arff
+*.zip
+raw/
+prepared/

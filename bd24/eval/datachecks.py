@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from bd24.data.datasets import load_cicids2017, load_creditcard
+from bd24.data.datasets import credit_drift_row, first_appearance, load_cicids2017, load_creditcard, thin_attacks
 from bd24.data.prepare import Preparer
 
 BATCH = 1_000
@@ -136,6 +136,51 @@ def report(cic: dict, credit: dict) -> str:
     return "\n".join(out) + "\n"
 
 
+CIC_WARMUP_ROWS = 458_000  # through the batch holding the last FTP-Patator flow
+NEAR_PERFECT = 0.99
+
+
+def extra_checks() -> dict:
+    """Single-feature separation, thinned run, first-appearance rows, drift row."""
+    from sklearn.metrics import roc_auc_score
+
+    data, out = load_cicids2017(), {}
+    warm = data.X[:CIC_WARMUP_ROWS].astype(float).replace([np.inf, -np.inf], np.nan)
+    warm = warm.fillna(warm.median())
+    yw, scores = data.y[:CIC_WARMUP_ROWS], {}
+    for c in warm.columns:
+        if warm[c].nunique() > 1:
+            auc = roc_auc_score(yw, warm[c])
+            scores[c] = max(auc, 1 - auc)
+    top = sorted(scores.items(), key=lambda kv: -kv[1])[:10]
+    out["single_feature"] = dict(metric="AUC of the feature alone, max(AUC, 1 - AUC)", rows=CIC_WARMUP_ROWS,
+                                 attacks=int(yw.sum()), top10=top,
+                                 near_perfect=[c for c, v in top if v >= NEAR_PERFECT])  # fmt: skip
+    keep, kept = thin_attacks(data, seed=0)
+    y_thin = data.y[keep]
+    warm_thin = int(np.ceil(keep[:CIC_WARMUP_ROWS].sum() / BATCH) * BATCH)
+    first = first_appearance(data.X, data.y)
+    out["no_attack_batches_after_warmup"] = dict(
+        natural=dict(**bins(data.y[CIC_WARMUP_ROWS:])),
+        thinned_seed0=dict(warmup_rows=warm_thin, rows=int(keep.sum()), attacks=int(y_thin.sum()),
+                           **bins(y_thin[warm_thin:])),
+    )  # fmt: skip
+    out["thinned_kept_seed0"] = kept
+    scored = slice(CIC_WARMUP_ROWS, None)
+    out["first_appearance_after_warmup"] = dict(
+        rows=int(first[scored].sum()), attacks=int((first & (data.y == 1))[scored].sum()),
+        benign=int((first & (data.y == 0))[scored].sum()),
+        per_type={k: int((first & (data.kind.to_numpy() == k))[scored].sum()) for k in data.change_points()},
+    )  # fmt: skip
+    credit = load_creditcard()
+    warm_c = int(round(CREDIT_WARMUP * len(credit.y) / BATCH)) * BATCH
+    row = credit_drift_row(credit.y, warm_c)
+    out["credit_drift"] = dict(row=row, hour=float(credit.time[row] / 3600),
+                               frauds_before=int(credit.y[warm_c:row].sum()), frauds_after=int(credit.y[row:].sum()),
+                               first_appearance_frauds_scored=int((first_appearance(credit.X, credit.y) & (credit.y == 1))[warm_c:].sum()))  # fmt: skip
+    return out
+
+
 def main() -> None:
     cic, credit = cic_checks(), credit_checks()
     Path("results").mkdir(exist_ok=True)
@@ -151,4 +196,11 @@ def write_report() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+
+    if sys.argv[1:] == ["extra"]:
+        result = extra_checks()
+        Path("results/step4_data_checks_extra.json").write_text(json.dumps(result, indent=2, default=str))
+        print(json.dumps(result, indent=1, default=str))
+    else:
+        main()

@@ -134,3 +134,44 @@ def _quality(X: pd.DataFrame, y: np.ndarray) -> dict:
         duplicate_rows_positive=int(y[repeat].sum()),
         rows_in_label_conflicts=conflicting,
     )
+
+
+def first_appearance(X: pd.DataFrame, y: np.ndarray) -> np.ndarray:
+    """True for rows whose features and label have not occurred earlier in the stream."""
+    rows = pd.util.hash_pandas_object(X, index=False).to_numpy()
+    return ~pd.DataFrame(dict(row=rows, y=np.asarray(y))).duplicated().to_numpy()
+
+
+THIN_SHARE = 0.01  # each attack type's share of the rows in its own time span
+THIN_KEEP_WHOLE = 100  # types with fewer flows are kept whole
+
+
+def thin_attacks(data: Dataset, seed: int) -> tuple[np.ndarray, dict]:
+    """Rows to keep for the thinned CIC-IDS2017 run, and kept flows per type.
+
+    All benign rows are kept. Of each attack type, a seeded random sample is kept
+    so that it makes up about 1% of the benign rows plus itself between its first
+    and last flow. Other attack types in the same span are not counted.
+    """
+    rng = np.random.default_rng(seed)
+    kind = data.kind.to_numpy()
+    benign = np.cumsum(data.y == 0)
+    keep, kept = data.y == 0, {}
+    for name in data.change_points():  # in order of first appearance
+        rows = np.flatnonzero(kind == name)
+        if len(rows) < THIN_KEEP_WHOLE:
+            chosen = rows
+        else:
+            in_span = benign[rows[-1]] - (benign[rows[0] - 1] if rows[0] else 0)
+            k = min(len(rows), max(1, round(THIN_SHARE / (1 - THIN_SHARE) * in_span)))
+            chosen = np.sort(rng.choice(rows, size=k, replace=False))
+        keep[chosen] = True
+        kept[name] = dict(flows=len(rows), kept=len(chosen))
+    return keep, kept
+
+
+def credit_drift_row(y: np.ndarray, warmup_rows: int) -> int:
+    """Row where the injected drift starts: just after the middle fraud of the
+    scored part, so both sides hold the same number of frauds (one more after if odd)."""
+    frauds = np.flatnonzero(y[warmup_rows:]) + warmup_rows
+    return int(frauds[len(frauds) // 2 - 1] + 1)
