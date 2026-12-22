@@ -1,0 +1,362 @@
+{
+  "cic": {
+    "log": {
+      "rows": 2099976,
+      "positives": 505431,
+      "attempted_as_benign": 11979,
+      "dropped_columns": [
+        "id",
+        "Flow ID",
+        "Src IP",
+        "Src Port",
+        "Dst IP",
+        "Dst Port",
+        "Timestamp",
+        "Label",
+        "Attempted Category"
+      ],
+      "infinite": {
+        "Flow Bytes/s": 5,
+        "Flow Packets/s": 5
+      },
+      "missing": {},
+      "duplicate_rows": 385121,
+      "duplicate_rows_positive": 223124,
+      "rows_in_label_conflicts": 2678
+    },
+    "days": [
+      {
+        "day": "monday",
+        "rows": 371624,
+        "attacks": 0,
+        "attack_rate": 0.0,
+        "start": "2017-07-03 11:55:58.598308",
+        "end": "2017-07-03 20:01:34.352593",
+        "types": {},
+        "batches": {
+          "0%": 372,
+          ">0-50%": 0,
+          ">50%": 0,
+          "batches": 372
+        }
+      },
+      {
+        "day": "tuesday",
+        "rows": 322078,
+        "attacks": 6933,
+        "attack_rate": 0.021525841566328655,
+        "start": "2017-07-04 11:53:44.398274",
+        "end": "2017-07-04 20:00:30.041663",
+        "types": {
+          "FTP-Patator": 3972,
+          "SSH-Patator": 2961
+        },
+        "batches": {
+          "0%": 203,
+          ">0-50%": 119,
+          ">50%": 0,
+          "batches": 322
+        }
+      },
+      {
+        "day": "wednesday",
+        "rows": 496641,
+        "attacks": 171645,
+        "attack_rate": 0.3456118202081584,
+        "start": "2017-07-05 11:42:42.084372",
+        "end": "2017-07-05 20:10:14.557249",
+        "types": {
+          "DoS Hulk": 158468,
+          "DoS GoldenEye": 7567,
+          "DoS Slowloris": 3859,
+          "DoS Slowhttptest": 1740,
+          "Heartbleed": 11
+        },
+        "batches": {
+          "0%": 258,
+          ">0-50%": 63,
+          ">50%": 176,
+          "batches": 497
+        }
+      },
+      {
+        "day": "thursday",
+        "rows": 362076,
+        "attacks": 71907,
+        "attack_rate": 0.19859642726941304,
+        "start": "2017-07-06 11:59:00.490140",
+        "end": "2017-07-06 20:04:36.513760",
+        "types": {
+          "Infiltration - Portscan": 71767,
+          "Web Attack - Brute Force": 73,
+          "Infiltration": 36,
+          "Web Attack - XSS": 18,
+          "Web Attack - SQL Injection": 13
+        },
+        "batches": {
+          "0%": 193,
+          ">0-50%": 94,
+          ">50%": 75,
+          "batches": 362
+        }
+      },
+      {
+        "day": "friday",
+        "rows": 547557,
+        "attacks": 254946,
+        "attack_rate": 0.4656063204378722,
+        "start": "2017-07-07 11:59:50.315195",
+        "end": "2017-07-07 20:02:40.977798",
+        "types": {
+          "Portscan": 159066,
+          "DDoS": 95144,
+          "Botnet": 736
+        },
+        "batches": {
+          "0%": 201,
+          ">0-50%": 78,
+          ">50%": 268,
+          "batches": 547
+        }
+      }
+    ],
+    "batches_all": {
+      "0%": 1227,
+      ">0-50%": 354,
+      ">50%": 519,
+      "batches": 2100
+    },
+    "change_points": [
+      {
+        "type": "FTP-Patator",
+        "first_row": 392469,
+        "first_time": "2017-07-04 12:19:20.152476",
+        "last_time": "2017-07-04 13:20:13.627945",
+        "rows": 3972,
+        "batches_touched": 66
+      },
+      {
+        "type": "SSH-Patator",
+        "first_row": 568666,
+        "first_time": "2017-07-04 17:09:01.049616",
+        "last_time": "2017-07-04 19:04:15.353690",
+        "rows": 2961,
+        "batches_touched": 53
+      },
+      {
+        "type": "DoS Slowloris",
+        "first_row": 735034,
+        "first_time": "2017-07-05 12:48:54.539220",
+        "last_time": "2017-07-05 13:10:11.354291",
+        "rows": 3859,
+        "batches_touched": 23
+      },
+      {
+        "type": "DoS Slowhttptest",
+        "first_row": 762047,
+        "first_time": "2017-07-05 13:15:37.936810",
+        "last_time": "2017-07-05 13:35:18.764958",
+        "rows": 1740,
+        "batches_touched": 20
+      },
+      {
+        "type": "DoS Hulk",
+        "first_row": 791610,
+        "first_time": "2017-07-05 13:43:23.194704",
+        "last_time": "2017-07-05 14:01:34.512067",
+        "rows": 158468,
+        "batches_touched": 172
+      },
+      {
+        "type": "DoS GoldenEye",
+        "first_row": 969220,
+        "first_time": "2017-07-05 14:10:03.231753",
+        "last_time": "2017-07-05 14:19:49.515445",
+        "rows": 7567,
+        "batches_touched": 13
+      },
+      {
+        "type": "Heartbleed",
+        "first_row": 1119169,
+        "first_time": "2017-07-05 18:12:15.650811",
+        "last_time": "2017-07-05 18:32:18.242051",
+        "rows": 11,
+        "batches_touched": 11
+      },
+      {
+        "type": "Web Attack - Brute Force",
+        "first_row": 1203017,
+        "first_time": "2017-07-06 12:19:27.660566",
+        "last_time": "2017-07-06 12:59:41.197757",
+        "rows": 73,
+        "batches_touched": 34
+      },
+      {
+        "type": "Web Attack - XSS",
+        "first_row": 1244941,
+        "first_time": "2017-07-06 13:16:16.603214",
+        "last_time": "2017-07-06 13:34:28.136241",
+        "rows": 18,
+        "batches_touched": 11
+      },
+      {
+        "type": "Web Attack - SQL Injection",
+        "first_row": 1254842,
+        "first_time": "2017-07-06 13:35:45.732950",
+        "last_time": "2017-07-06 13:42:50.310628",
+        "rows": 13,
+        "batches_touched": 4
+      },
+      {
+        "type": "Infiltration - Portscan",
+        "first_row": 1354953,
+        "first_time": "2017-07-06 17:00:31.706755",
+        "last_time": "2017-07-06 18:46:04.331747",
+        "rows": 71767,
+        "batches_touched": 109
+      },
+      {
+        "type": "Infiltration",
+        "first_row": 1366922,
+        "first_time": "2017-07-06 17:19:02.547210",
+        "last_time": "2017-07-06 18:44:24.375292",
+        "rows": 36,
+        "batches_touched": 30
+      },
+      {
+        "type": "Botnet",
+        "first_row": 1595265,
+        "first_time": "2017-07-07 13:04:13.990571",
+        "last_time": "2017-07-07 14:02:02.808963",
+        "rows": 736,
+        "batches_touched": 51
+      },
+      {
+        "type": "Portscan",
+        "first_row": 1727258,
+        "first_time": "2017-07-07 16:55:32.117090",
+        "last_time": "2017-07-07 18:23:53.256235",
+        "rows": 159066,
+        "batches_touched": 183
+      },
+      {
+        "type": "DDoS",
+        "first_row": 1968107,
+        "first_time": "2017-07-07 18:56:31.796937",
+        "last_time": "2017-07-07 19:16:10.645771",
+        "rows": 95144,
+        "batches_touched": 112
+      }
+    ],
+    "warmup": {
+      "frozen": {
+        "rows": 5000,
+        "attacks": 0
+      },
+      "proposed": {
+        "rule": "through the batch holding the last FTP-Patator flow",
+        "rows": 458000,
+        "batches": 458,
+        "attacks": 3972,
+        "ends_at": "2017-07-04 13:22:53.400040",
+        "day": "tuesday"
+      }
+    },
+    "after_warmup": {
+      "rows": 1641976,
+      "attacks": 501459,
+      "batches": {
+        "0%": 835,
+        ">0-50%": 288,
+        ">50%": 519,
+        "batches": 1642
+      }
+    },
+    "preparation": {
+      "features_in": 82,
+      "kept": 79,
+      "dropped_constant_in_warmup": [
+        "Fwd URG Flags",
+        "Bwd URG Flags",
+        "URG Flag Count"
+      ],
+      "replaced": {
+        "infinite": 10,
+        "missing": 0
+      }
+    }
+  },
+  "credit": {
+    "log": {
+      "rows": 284807,
+      "positives": 492,
+      "infinite": {},
+      "missing": {},
+      "duplicate_rows": 9144,
+      "duplicate_rows_positive": 19,
+      "rows_in_label_conflicts": 0
+    },
+    "hours": 47.99777777777778,
+    "batches_all": {
+      "0%": 112,
+      ">0-50%": 173,
+      ">50%": 0,
+      "batches": 285
+    },
+    "frauds_per_10k_rows": [
+      38,
+      47,
+      9,
+      10,
+      44,
+      15,
+      12,
+      21,
+      15,
+      12,
+      16,
+      8,
+      14,
+      3,
+      29,
+      63,
+      4,
+      4,
+      7,
+      14,
+      9,
+      12,
+      13,
+      18,
+      21,
+      13,
+      10,
+      7,
+      4
+    ],
+    "warmup": {
+      "frozen": {
+        "rows": 5000,
+        "frauds": 3
+      },
+      "proposed": {
+        "rule": "first 20% of rows",
+        "rows": 57000,
+        "frauds": 157,
+        "ends_at_hour": 13.251944444444444
+      }
+    },
+    "one_drift_mid_rest": {
+      "before": 203,
+      "after": 132
+    },
+    "preparation": {
+      "features_in": 29,
+      "kept": 29,
+      "dropped_constant_in_warmup": [],
+      "log1p": [
+        "Amount"
+      ]
+    }
+  }
+}

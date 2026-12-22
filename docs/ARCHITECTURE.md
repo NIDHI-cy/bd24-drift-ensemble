@@ -283,15 +283,15 @@ Checked on the development machine: Windows 11, 12 logical cores, 15.7 GB RAM, J
 bd24/
   core/        ensemble.py  voting.py  detectors.py  replacement.py
                oversampling.py  metrics.py  pipeline.py
-  data/        synthetic.py  prepare.py  drift.py
+  data/        synthetic.py  datasets.py  prepare.py  drift.py
   baselines/   kdtree.py
   runners/     local.py  spark.py  producer.py
   eval/        recovery.py  headroom.py  detection.py  reference.py
-               experiment.py  pilot.py  final.py
+               experiment.py  pilot.py  final.py  datachecks.py
 configs/       one YAML per experiment
 docker/        Dockerfile  compose.yaml
 tests/
-docs/          ARCHITECTURE.md  ANALYSIS_PLAN.md
+docs/          ARCHITECTURE.md  ANALYSIS_PLAN.md  DATA.md  STEP4_PLAN.md
 ```
 
 ## 10. Build order
