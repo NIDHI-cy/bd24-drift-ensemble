@@ -1,0 +1,3 @@
+# The image needs only its requirements; the code is mounted at run time.
+*
+!docker/spark/requirements.txt
