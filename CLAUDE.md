@@ -66,7 +66,9 @@ Build steps 1 to 3 are done (branch `step-3-drift-replacement`). The final synth
 
 Main finding: at 0.2% minority, reacting to drift helps (C beats A), but the gain comes from clearing old rows. Replacing members (C against H) and recall voting (C against B) add nothing, because members are near-copies. At 1% nothing differs in practice. One fixed mix of varied members (V1-V4) performed worse, possibly because its members were weaker; do not try a second.
 
-Next is step 4, the real datasets and the batch KD-tree baseline. `docs/STEP4_PLAN.md` is a proposal: do not start before the user approves it.
+Step 4 (real data, branch `step-4-real-data`) is done: the full run on seeds 100-114 was made once at tag `step-4-full-plan`; results are in `docs/RESULTS_STEP4.md`. Do not rerun it or change settings because of it. Main finding: oversampling and online updating beat the batch KD-tree baselines clearly; drift-triggered replacement is neutral on credit card and thinned CIC-IDS2017 and harmful on natural CIC-IDS2017 (24% attacks, constant alarms); recall voting adds nothing.
+
+Next is step 5, Kafka + Spark Structured Streaming.
 
 Seeds 0-7 are for tuning and 20-27 for validation. Report final results on seeds 100 and up only.
 

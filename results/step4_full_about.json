@@ -1,0 +1,34 @@
+{
+  "commit": "87d94eeee219d6b8483c42b7cf2441d711782961",
+  "tags": [
+    "step-4-full-plan"
+  ],
+  "seeds": [
+    100,
+    101,
+    102,
+    103,
+    104,
+    105,
+    106,
+    107,
+    108,
+    109,
+    110,
+    111,
+    112,
+    113,
+    114
+  ],
+  "python": "3.10.0",
+  "platform": "Windows-10-10.0.26300-SP0",
+  "machine": "Intel64 Family 6 Model 186 Stepping 3, GenuineIntel",
+  "cores": 12,
+  "packages": {
+    "numpy": "2.2.6",
+    "scipy": "1.15.3",
+    "scikit-learn": "1.7.2",
+    "river": "0.22.0",
+    "pandas": "2.3.3"
+  }
+}
