@@ -55,7 +55,7 @@ def ensure_topic(admin, bootstrap: str, topic: str, rows: int, recreate: bool) -
     return True
 
 
-def produce(stream: str, seed: int, bootstrap: str, rate: float, recreate: bool) -> dict:
+def produce(stream: str, seed: int, bootstrap: str, rate: float, recreate: bool, create_only: bool = False) -> dict:
     from confluent_kafka import KafkaException, Producer  # imported here: the Kafka client exists only in the image
     from confluent_kafka.admin import AdminClient
 
@@ -63,7 +63,14 @@ def produce(stream: str, seed: int, bootstrap: str, rate: float, recreate: bool)
     meta = load_meta(folder, stream, seed)
     X = np.load(folder / "streams" / f"{stream}_{seed}_X.npy", mmap_mode="r")
     y, n, topic = meta["y"], meta["rows"], topic_name(stream, seed)
-    if not ensure_topic(AdminClient({"bootstrap.servers": bootstrap}), bootstrap, topic, n, recreate or rate > 0):
+    admin = AdminClient({"bootstrap.servers": bootstrap})
+    if create_only:  # an empty topic for a live run: the Spark job subscribes before rows arrive
+        ensure_topic(admin, bootstrap, topic, n, recreate=True)
+        return dict(topic=topic, rows=0, note="created empty")
+    if rate > 0:
+        if topic not in admin.list_topics(timeout=30).topics or end_offset(bootstrap, topic) != 0:
+            raise SystemExit(f"--rate fills an existing empty topic: create it first with --create-only")
+    elif not ensure_topic(admin, bootstrap, topic, n, recreate):
         return dict(topic=topic, rows=n, produced=0, seconds=0.0, note="topic already holds the replay")
     producer = Producer({"bootstrap.servers": bootstrap, "enable.idempotence": True, "acks": "all",
                          "linger.ms": 20, "batch.num.messages": 10_000, "queue.buffering.max.messages": 1_000_000})  # fmt: skip
@@ -101,8 +108,9 @@ def main() -> None:
     parser.add_argument("--bootstrap", default="kafka:9092")
     parser.add_argument("--rate", type=float, default=0, help="rows per second; 0 = as fast as possible")
     parser.add_argument("--recreate", action="store_true", help="delete and refill an existing topic")
+    parser.add_argument("--create-only", action="store_true", help="create the topic empty (live runs)")
     args = parser.parse_args()
-    print(produce(args.stream, args.seed, args.bootstrap, args.rate, args.recreate), flush=True)
+    print(produce(args.stream, args.seed, args.bootstrap, args.rate, args.recreate, args.create_only), flush=True)
 
 
 if __name__ == "__main__":

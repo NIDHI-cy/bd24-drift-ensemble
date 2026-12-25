@@ -206,24 +206,34 @@ class Pipeline:
         started, self._diagnosis_seconds = perf_counter(), 0.0
         votes = self.predict_members(X)
         predictions = self._combine(votes)
+        t_predict = perf_counter()
         gmean = self.metrics.update(y, predictions)
         agreement = pairwise_agreement(votes)
+        t_score = perf_counter()
 
         rows = np.arange(self.next_row, self.next_row + len(y))
         alarms = self.trigger.update(rows, y, predictions) if self.trigger else []
         if self.ratio_detector:
             alarms = alarms + self.ratio_detector.update(rows, y)
+        t_detect = perf_counter()
         self.recalls.update(votes, y)
         self.ranking.update(votes, y)
         self.policy.observe(y, predictions, self.config.minority_label)
+        t_weights = perf_counter()
         if self._comparison:
             with self._diagnosis():
                 if not self._comparison.update(votes, X, y):
                     self._comparison = None
+        t_learn = perf_counter()
         self._learn(X, y, alarms, agreement)
         self._gmeans.append((int(rows[-1]), self.metrics.gmean))
-        seconds = perf_counter() - started - self._diagnosis_seconds
-        self.batches.append(dict(row=int(rows[0]), agreement=agreement, seconds=seconds))
+        ended = perf_counter()
+        seconds = ended - started - self._diagnosis_seconds
+        # stage times, for the Step 5 latency breakdown only (timing, never behaviour)
+        stages = dict(predict=t_predict - started, score=t_score - t_predict, detect=t_detect - t_score,
+                      weights=t_weights - t_detect, replace=self._replace_seconds,
+                      train=ended - t_learn - self._replace_seconds)  # fmt: skip
+        self.batches.append(dict(row=int(rows[0]), agreement=agreement, seconds=seconds, stages=stages))
         return BatchResult(predictions, gmean, self.metrics.recalls, agreement)
 
     @contextmanager
@@ -247,9 +257,11 @@ class Pipeline:
         keep = self.config.max_lookback or 0
         latest = self._minority_rows[-keep:] if keep else self._minority_rows[:0]
         self._minority_rows = np.append(latest, rows[y == self.config.minority_label])
+        started = perf_counter()
         for alarm in alarms:
             self._react(alarm)
         self._new = set(self._replace_if_due(agreement))
+        self._replace_seconds = perf_counter() - started  # timing only (Step 5 stage breakdown)
 
         rare = self.config.minority_label
         if (

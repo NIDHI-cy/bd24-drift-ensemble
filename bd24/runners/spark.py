@@ -9,15 +9,21 @@ unchanged pipeline in exact `--block`-row blocks aligned to row 0, the same
 blocks as the local runner of Step 4. Warm-up blocks train only; later blocks
 predict, score, detect, update weights, replace and train.
 
-After every micro-batch the driver appends the new predictions and the batch's
-timings to their files, then saves its state (pipeline, next row, held-over
-rows, file lengths) atomically. Spark's checkpoint keeps the Kafka offsets. On a
-restart the files are cut back to the lengths in the state and rows already
-processed are skipped, so a resumed run gives the same predictions as an
-uninterrupted one. A gap in the rows stops the run.
+Fault tolerance: after every micro-batch the driver appends the new predictions
+and the batch's timings to their files, then saves its state (pipeline, last
+applied batch ID, next row, held-over rows, file lengths) to a temporary file
+and renames it. Spark's checkpoint keeps the Kafka offsets. On a restart the
+files are cut back to the lengths in the state, and any batch with an ID at or
+below the last applied one is skipped, so a batch delivered again is never
+learned twice and the resumed run gives the same predictions as an
+uninterrupted one. A gap in the rows stops the run. `--no-save` turns the state
+saving off, to measure its cost.
 
-Work files live in /work (a Docker volume); results are copied to
-BD24_DATA/step5/runs/<run> at the end, with a parity check against Step 4.
+A topic filled in advance is read with the `availableNow` trigger, so the query
+ends by itself after the last row. `--live` reads a topic still being filled
+(end-to-end latency runs) and stops the query once it is idle.
+
+Work files live in /work (a Docker volume); results go to BD24_DATA/step5/runs/<run>.
 """
 
 import argparse
@@ -33,11 +39,13 @@ import numpy as np
 
 from bd24.core.pipeline import Config, Pipeline
 from bd24.eval.experiment import DATA, settings_for
-from bd24.eval.realdata import BATCH, SCHEDULE_RATIO, load_meta, save_atomic
+from bd24.eval.realdata import BATCH, SCHEDULE_RATIO, load_meta
 from bd24.runners.codec import decode, topic_name
 from bd24.runners.producer import replay_folder
 
 WORK = Path(os.environ.get("BD24_WORK", "/work"))
+MARKERS = DATA / "step5" / "markers"
+KILL_POINTS = ("mid", "replacement", "save", "after_save")
 
 
 def method_config(stream: str, variant: str, seed: int) -> Config:
@@ -46,14 +54,21 @@ def method_config(stream: str, variant: str, seed: int) -> Config:
 
 
 class StreamDriver:
-    """Turns micro-batches of rows into pipeline blocks; resumable.
+    """Turns micro-batches of rows into pipeline blocks; resumable and idempotent.
 
-    `on_rows` takes the decoded rows of one micro-batch in any order. Everything
-    needed to continue is in `self.state`, saved after every micro-batch.
+    `kill` = (point, n) pauses the first process for a hard kill from outside
+    (restart test): "mid" in the n-th micro-batch after its blocks are processed
+    and before anything is written, "replacement" right after the n-th micro-batch
+    with a member replacement is processed, "save" halfway through writing the
+    state of the n-th micro-batch, "after_save" once the n-th micro-batch's state
+    is saved but before Spark commits the batch (so Spark delivers it again and it
+    must be skipped).
     """
 
-    def __init__(self, work: Path, rows: int, config: Config, block: int, warmup_blocks: int):
-        self.work, self.rows, self.block, self.warmup_blocks = work, rows, block, warmup_blocks
+    def __init__(self, work: Path, rows: int, config: Config, block: int, warmup_blocks: int,
+                 save: bool = True, kill: tuple[str, int] | None = None, marker: Path | None = None):  # fmt: skip
+        self.work, self.rows, self.block, self.warmup_blocks, self.save = work, rows, block, warmup_blocks, save
+        self.kill, self.marker = kill, marker
         self.work.mkdir(parents=True, exist_ok=True)
         self.state_path = work / "state.pkl"
         self.pred_path, self.time_path = work / "predictions.bin", work / "timings.jsonl"
@@ -63,64 +78,114 @@ class StreamDriver:
                 self.state = pickle.load(f)
             self._cut(self.pred_path, self.state["predictions_bytes"])
             self._cut(self.time_path, self.state["timings_bytes"])
+            self.state["restarts"] += 1
         else:
             for path in (self.pred_path, self.time_path):
                 path.write_bytes(b"")  # start empty: a micro-batch may complete no block
-            self.state = dict(pipeline=Pipeline(config), next_row=0, held_X=None, held_y=None, blocks=0,
-                              micro_batches=0, predictions_bytes=0, timings_bytes=0, restarts=0)  # fmt: skip
-        if self.resumed:
-            self.state["restarts"] += 1
-        self.done = self.state["next_row"] >= rows and self.state["held_X"] is None
+            self.state = dict(pipeline=Pipeline(config), last_batch_id=-1, next_row=0, held=None, blocks=0,
+                              micro_batches=0, replacement_batches=0, predictions_bytes=0, timings_bytes=0,
+                              restarts=0, last_save_s=None)  # fmt: skip
+        self.done = self.state["next_row"] >= rows and self.state["held"] is None
 
     @staticmethod
     def _cut(path: Path, size: int) -> None:
         with open(path, "ab") as f:
             f.truncate(size)
 
-    def on_rows(self, seq, y, X, batch_id: int, received_at: float, timings: dict) -> None:
+    def _pause(self, point: str) -> None:
+        """Restart test: tell the orchestrator where we are, then wait to be killed."""
+        if self.kill and self.kill[0] == point and self.state["restarts"] == 0 and self.marker:
+            self.marker.parent.mkdir(parents=True, exist_ok=True)
+            info = dict(point=point, micro_batches=self.state["micro_batches"], next_row=self.state["next_row"],
+                        last_batch_id=self.state["last_batch_id"], at=time.time())  # fmt: skip
+            self.marker.write_text(json.dumps(info))
+            time.sleep(3600)
+
+    def _due(self, point: str, count: int) -> bool:
+        return bool(self.kill) and self.kill[0] == point and self.kill[1] == count and self.state["restarts"] == 0
+
+    def on_rows(self, seq, y, X, batch_id: int, received_at: float, timings: dict, kafka_ts=None) -> None:
         s = self.state
+        if batch_id <= s["last_batch_id"]:  # delivered again after a restart: already applied
+            self._finish(dict(batch_id=batch_id, skipped_batch=True, rows=int(len(seq)), received_at=received_at), [])
+            return
+        kafka_ts = np.zeros(len(seq)) if kafka_ts is None else np.asarray(kafka_ts, dtype=float)
         order = np.argsort(seq, kind="stable")
-        seq, y, X = seq[order], y[order], X[order]
-        new = seq >= s["next_row"]  # rows of a batch delivered again after a restart are skipped
+        seq, y, X, kafka_ts = seq[order], y[order], X[order], kafka_ts[order]
+        new = seq >= s["next_row"]  # a safety net; batch IDs normally catch re-deliveries
         skipped = int((~new).sum())
-        seq, y, X = seq[new], y[new], X[new]
+        seq, y, X, kafka_ts = seq[new], y[new], X[new], kafka_ts[new]
         if len(seq) and (seq[0] != s["next_row"] or (np.diff(seq) != 1).any()):
             raise RuntimeError(f"rows missing: expected row {s['next_row']}, got {seq[0]}")
         if len(seq):
             s["next_row"] = int(seq[-1]) + 1
-            if s["held_X"] is not None:
-                X, y = np.concatenate([s["held_X"], X]), np.concatenate([s["held_y"], y])
-            s["held_X"], s["held_y"] = X, y
-        started, out, process_seconds, blocks = time.perf_counter(), [], 0.0, 0
-        while s["held_X"] is not None and (len(s["held_y"]) >= self.block or s["next_row"] >= self.rows):
-            Xb, yb = s["held_X"][: self.block], s["held_y"][: self.block]
-            rest = len(s["held_y"]) - len(yb)
-            s["held_X"], s["held_y"] = (s["held_X"][self.block :], s["held_y"][self.block :]) if rest else (None, None)
-            t = time.perf_counter()
+            held = s["held"]
+            s["held"] = (X, y, kafka_ts) if held is None else tuple(np.concatenate([a, b]) for a, b in zip(held, (X, y, kafka_ts)))
+        started, out, blocks, scored, replaced = time.perf_counter(), [], [], 0, False
+        stages = dict.fromkeys(("predict", "score", "detect", "weights", "replace", "train"), 0.0)
+        pipeline = s["pipeline"]
+        while s["held"] is not None and (len(s["held"][1]) >= self.block or s["next_row"] >= self.rows):
+            Xh, yh, th = s["held"]
+            Xb, yb, tb = Xh[: self.block], yh[: self.block], th[: self.block]
+            s["held"] = (Xh[self.block :], yh[self.block :], th[self.block :]) if len(yh) > self.block else None
             if s["blocks"] < self.warmup_blocks:
-                s["pipeline"].warm_up(Xb, yb)
+                pipeline.warm_up(Xb, yb)
                 out.append(np.full(len(yb), -1, dtype=np.int8))
             else:
-                out.append(s["pipeline"].process(Xb, yb).predictions.astype(np.int8))
-            process_seconds += time.perf_counter() - t
+                events_before = len(pipeline.events)
+                out.append(pipeline.process(Xb, yb).predictions.astype(np.int8))
+                for k, v in pipeline.batches[-1]["stages"].items():
+                    stages[k] += v
+                replaced |= any(e["type"] == "replacement" for e in pipeline.events[events_before:])
+                scored += len(yb)
+            blocks.append([float(tb.max()) if len(tb) else None, time.time(), s["blocks"] >= self.warmup_blocks])  # newest row's Kafka time, done, scored
             s["blocks"] += 1
-            blocks += 1
+        process_s = time.perf_counter() - started
+        s["last_batch_id"] = batch_id
+        s["replacement_batches"] += replaced
+        if self._due("mid", s["micro_batches"] + 1):
+            self._pause("mid")
+        if replaced and self._due("replacement", s["replacement_batches"]):
+            self._pause("replacement")
+        record = dict(batch_id=batch_id, rows=int(len(seq)), skipped_rows=skipped, scored=scored, process_s=process_s,
+                      stages=stages, replaced=replaced, received_at=received_at, blocks=blocks, **timings)  # fmt: skip
+        self._finish(record, out)
+
+    def _finish(self, record: dict, out: list) -> None:
+        s = self.state
         t = time.perf_counter()
         if out:
             with open(self.pred_path, "ab") as f:
                 f.write(np.concatenate(out).tobytes())
+        record["predictions_write_s"] = time.perf_counter() - t
         s["micro_batches"] += 1
-        record = dict(batch_id=batch_id, rows=int(len(seq)), skipped=skipped, blocks=blocks, process_s=process_seconds,
-                      received_at=received_at, previous_save_s=s.get("last_save_s"), **timings)  # fmt: skip
-        record["handled_s"] = time.perf_counter() - started
+        record["previous_save_s"] = s["last_save_s"]  # the save of this batch happens after its record is final
+        record["written_at"] = time.time()
         with open(self.time_path, "ab") as f:
             f.write((json.dumps(record) + "\n").encode())
         s["predictions_bytes"], s["timings_bytes"] = self.pred_path.stat().st_size, self.time_path.stat().st_size
-        save_started = time.perf_counter()
-        save_atomic(self.state_path, lambda f: pickle.dump(s, f, protocol=pickle.HIGHEST_PROTOCOL))
-        s["last_save_s"] = time.perf_counter() - save_started  # logged with the next micro-batch (the file is final before the save)
+        if self.save:
+            t = time.perf_counter()
+            self._save_state()
+            s["last_save_s"] = time.perf_counter() - t
+            if self._due("after_save", s["micro_batches"]):
+                self._pause("after_save")
         self.last = record
-        self.done = s["next_row"] >= self.rows and s["held_X"] is None
+        self.done = s["next_row"] >= self.rows and s["held"] is None
+
+    def _save_state(self) -> None:
+        """Write to state.pkl.part, then rename: state.pkl is always a complete state."""
+        data = pickle.dumps(self.state, protocol=pickle.HIGHEST_PROTOCOL)
+        tmp = self.state_path.with_name("state.pkl.part")
+        with open(tmp, "wb") as f:
+            if self._due("save", self.state["micro_batches"]):
+                f.write(data[: len(data) // 2])
+                f.flush()
+                self._pause("save")
+                f.write(data[len(data) // 2 :])
+            else:
+                f.write(data)
+        os.replace(tmp, self.state_path)
 
     def predictions(self) -> np.ndarray:
         return np.fromfile(self.pred_path, dtype=np.int8)
@@ -132,14 +197,71 @@ def parity(stream: str, variant: str, seed: int, predictions: np.ndarray, events
     with open(path, "rb") as f:
         step4 = pickle.load(f)
     ref = np.asarray(step4["predictions"], dtype=np.int8)
-    same = len(ref) == len(predictions) and bool((ref == predictions).all())
-    differ = np.flatnonzero(ref != predictions) if len(ref) == len(predictions) else np.array([], int)
+    same_length = len(ref) == len(predictions)
+    differ = np.flatnonzero(ref != predictions) if same_length else np.array([], int)
     alarms = [e["row"] for e in events if e["type"] == "alarm"]
     replacements = [e["row"] for e in events if e["type"] == "replacement"]
-    return dict(reference=str(path), rows=len(ref), spark_rows=len(predictions), identical=same,
-                rows_differing=int(len(differ)), first_differing=[int(i) for i in differ[:10]],
+    return dict(reference=str(path), rows=len(ref), spark_rows=len(predictions), identical=same_length and len(differ) == 0,
+                rows_differing=int(len(differ)) if same_length else None, first_differing=[int(i) for i in differ[:10]],
                 alarms_identical=alarms == list(step4["alarms"]), replacements_identical=replacements == list(step4["replacements"]),
                 alarms=len(alarms), replacements=len(replacements))  # fmt: skip
+
+
+def environment(spark) -> dict:
+    """CPU, memory and container limits seen from inside the container."""
+    def read(path):
+        try:
+            return Path(path).read_text().strip()
+        except OSError:
+            return None
+
+    cpu = next((line.split(":", 1)[1].strip() for line in (read("/proc/cpuinfo") or "").splitlines() if line.startswith("model name")), None)
+    mem = next((int(line.split()[1]) * 1024 for line in (read("/proc/meminfo") or "").splitlines() if line.startswith("MemTotal")), None)
+    docker = DATA / "step5" / "docker_info.json"
+    conf = spark.sparkContext.getConf()
+    return dict(cpu_model=cpu, cpu_count_visible=os.cpu_count(), memory_total_bytes=mem, cgroup_memory_max=read("/sys/fs/cgroup/memory.max"),
+                cgroup_cpu_max=read("/sys/fs/cgroup/cpu.max"), spark_master=conf.get("spark.master"),
+                spark_driver_memory=conf.get("spark.driver.memory", "default"), python=platform.python_version(),
+                kernel=platform.release(), docker=json.loads(docker.read_text()) if docker.exists() else None)  # fmt: skip
+
+
+def read_only(spark, args, name, work, meta, cores) -> None:
+    """A query that only collects and decodes: the Kafka-to-Spark read time on its own."""
+    if work.exists():
+        shutil.rmtree(work)
+    timings = []
+
+    def on_batch(df, batch_id):
+        t = time.perf_counter()
+        rows = df.select("value").collect()
+        collect_s = time.perf_counter() - t
+        t = time.perf_counter()
+        seq, _, _ = decode([bytes(r.value) for r in rows])
+        timings.append(dict(batch_id=batch_id, rows=len(seq), collect_s=collect_s, decode_s=time.perf_counter() - t, at=time.time()))
+
+    start = time.time()
+    reader = (spark.readStream.format("kafka").option("kafka.bootstrap.servers", args.bootstrap)
+              .option("subscribe", topic_name(args.stream, args.seed)).option("startingOffsets", "earliest")
+              .option("maxOffsetsPerTrigger", args.block).option("failOnDataLoss", "true").load())  # fmt: skip
+    query = (reader.writeStream.foreachBatch(on_batch).option("checkpointLocation", str(work / "checkpoint"))
+             .trigger(availableNow=True).start())  # fmt: skip
+    query.awaitTermination()
+    wall = time.time() - start
+    rows = sum(t["rows"] for t in timings)
+    if rows != meta["rows"]:
+        raise SystemExit(f"read {rows} rows of {meta['rows']}")
+    env, version = environment(spark), spark.version
+    spark.stop()
+    out = DATA / "step5" / "runs" / name
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "timings.jsonl").write_text("".join(json.dumps(t) + "\n" for t in timings))
+    result = dict(run=name, stream=args.stream, seed=args.seed, block=args.block, cores=cores, read_only=True, rows=rows,
+                  micro_batches=len(timings), wall_seconds_this_process=wall,
+                  rows_per_second_first_to_last=rows / (timings[-1]["at"] - timings[0]["at"] + timings[0]["collect_s"] + timings[0]["decode_s"]),
+                  collect_ms_median=1000 * float(np.median([t["collect_s"] for t in timings])),
+                  decode_ms_median=1000 * float(np.median([t["decode_s"] for t in timings])), spark=version, environment=env)  # fmt: skip
+    (out / "result.json").write_text(json.dumps(result, indent=2))
+    print(json.dumps({k: v for k, v in result.items() if k != "environment"}, indent=2), flush=True)
 
 
 def run_name(stream, variant, seed, block, cores, tag="") -> str:
@@ -155,13 +277,17 @@ def main() -> None:
     parser.add_argument("--bootstrap", default="kafka:9092")
     parser.add_argument("--tag", default="", help="added to the run name")
     parser.add_argument("--fresh", action="store_true", help="discard this run's state and checkpoint first")
-    parser.add_argument("--stop-after", type=int, default=0, help="restart test: exit hard after this many micro-batches")
+    parser.add_argument("--no-save", action="store_true", help="do not save the model state (measures its cost)")
+    parser.add_argument("--live", action="store_true", help="the topic is still being filled (latency runs)")
+    parser.add_argument("--read-only", action="store_true", help="only collect and decode (Kafka-to-Spark read time)")
+    parser.add_argument("--kill", default="", help="restart test: point:n, point in mid, replacement, save, after_save")
     args = parser.parse_args()
 
     from pyspark.sql import SparkSession
+    from pyspark.sql.streaming import StreamingQueryListener
 
     spark = SparkSession.builder.appName("bd24").config("spark.ui.enabled", "false").getOrCreate()
-    spark.sparkContext.setLogLevel("WARN")
+    spark.sparkContext.setLogLevel("ERROR")
     cores = spark.sparkContext.defaultParallelism
     spark.conf.set("spark.sql.shuffle.partitions", str(cores))
     name = run_name(args.stream, args.variant, args.seed, args.block, cores, args.tag)
@@ -169,41 +295,74 @@ def main() -> None:
     if args.fresh and work.exists():
         shutil.rmtree(work)
     meta = load_meta(replay_folder(args.seed), args.stream, args.seed)
-    if meta["warmup"] % args.block:
-        raise SystemExit(f"warm-up of {meta['warmup']:,} rows is not a whole number of {args.block}-row blocks")
-    driver = StreamDriver(work / "state", meta["rows"], method_config(args.stream, args.variant, args.seed),
-                          args.block, meta["warmup"] // args.block)  # fmt: skip
+    throughput_only = args.block != BATCH
+    warmup_blocks = round(meta["warmup"] / args.block) if throughput_only else meta["warmup"] // args.block
+    kill = None
+    if args.kill:
+        point, n = args.kill.split(":")
+        if point not in KILL_POINTS:
+            raise SystemExit(f"--kill point must be one of {KILL_POINTS}")
+        kill = (point, int(n))
+    if args.read_only:
+        return read_only(spark, args, name, work, meta, cores)
+    driver = StreamDriver(work / "state", meta["rows"], method_config(args.stream, args.variant, args.seed), args.block,
+                          warmup_blocks, save=not args.no_save, kill=kill, marker=MARKERS / f"{name}.{args.kill.split(':')[0]}.ready")  # fmt: skip
     print(f"{name}: {'resuming at row ' + str(driver.state['next_row']) if driver.resumed else 'starting'}", flush=True)
-    calls_here = 0
+
+    progress = []
+
+    class Progress(StreamingQueryListener):
+        def onQueryStarted(self, event):
+            pass
+
+        def onQueryProgress(self, event):
+            p = event.progress
+            progress.append(dict(batch_id=p.batchId, rows=p.numInputRows, duration_ms=dict(p.durationMs), timestamp=p.timestamp,
+                                 processed_rows_per_second=p.processedRowsPerSecond))  # fmt: skip
+
+        def onQueryIdle(self, event):
+            pass
+
+        def onQueryTerminated(self, event):
+            pass
+
+    spark.streams.addListener(Progress())
 
     def on_batch(df, batch_id):
-        nonlocal calls_here
         received = time.time()
         t = time.perf_counter()
         rows = df.select("value", "timestamp").collect()
         collect_s = time.perf_counter() - t
         t = time.perf_counter()
         seq, y, X = decode([bytes(r.value) for r in rows])
+        kafka_ts = [r.timestamp.timestamp() for r in rows]
         decode_s = time.perf_counter() - t
-        last_ts = max((r.timestamp.timestamp() for r in rows), default=None)
-        driver.on_rows(seq, y, X, batch_id, received, dict(collect_s=collect_s, decode_s=decode_s, kafka_last_ts=last_ts))
-        calls_here += 1
-        if args.stop_after and calls_here >= args.stop_after:
-            print(f"restart test: exiting hard after {calls_here} micro-batches at row {driver.state['next_row']}", flush=True)
-            os._exit(17)
+        driver.on_rows(seq, y, X, batch_id, received, dict(collect_s=collect_s, decode_s=decode_s), kafka_ts)
 
     start = time.time()
     if not driver.done:
-        stream = (spark.readStream.format("kafka").option("kafka.bootstrap.servers", args.bootstrap)
+        reader = (spark.readStream.format("kafka").option("kafka.bootstrap.servers", args.bootstrap)
                   .option("subscribe", topic_name(args.stream, args.seed)).option("startingOffsets", "earliest")
                   .option("maxOffsetsPerTrigger", args.block).option("failOnDataLoss", "true").load())  # fmt: skip
-        query = stream.writeStream.foreachBatch(on_batch).option("checkpointLocation", str(work / "checkpoint")).start()
-        while query.isActive and not driver.done:
-            time.sleep(0.1)
+        writer = reader.writeStream.foreachBatch(on_batch).option("checkpointLocation", str(work / "checkpoint"))
+        if args.live:
+            query = writer.start()
+            MARKERS.mkdir(parents=True, exist_ok=True)
+            (MARKERS / f"{name}.started").write_text(str(time.time()))
+            while query.isActive and not driver.done:
+                time.sleep(0.05)
+            while query.isActive and query.status["isTriggerActive"]:  # let the last batch commit before stopping
+                time.sleep(0.05)
+            query.stop()
+        else:
+            query = writer.trigger(availableNow=True).start()  # ends by itself after the rows present at start
+            query.awaitTermination()
         if query.exception() is not None:
             raise SystemExit(f"query failed: {query.exception()}")
-        query.stop()
+        if not driver.done:
+            raise SystemExit(f"the stream ended at row {driver.state['next_row']} of {meta['rows']}")
     wall = time.time() - start
+    env = environment(spark)
     spark_version = spark.version
     spark.stop()
 
@@ -212,14 +371,19 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
     np.save(out / "predictions.npy", predictions)
     shutil.copyfile(driver.time_path, out / "timings.jsonl")
+    with open(out / "progress.jsonl", "a") as f:  # appended across restarts
+        f.writelines(json.dumps(p) + "\n" for p in progress)
+    (out / "events.json").write_text(json.dumps([{k: v for k, v in e.items() if k in ("type", "row")} for e in events]))
     result = dict(run=name, stream=args.stream, variant=args.variant, seed=args.seed, block=args.block, cores=cores,
+                  throughput_only=throughput_only, warmup_blocks=warmup_blocks, state_saving=not args.no_save, live=args.live,
                   rows=meta["rows"], warmup=meta["warmup"], micro_batches=driver.state["micro_batches"],
                   blocks=driver.state["blocks"], restarts=driver.state["restarts"], wall_seconds_this_process=wall,
-                  python=platform.python_version(), spark=spark_version, state_bytes=driver.state_path.stat().st_size)  # fmt: skip
-    if args.block == BATCH:
+                  spark=spark_version, state_bytes=driver.state_path.stat().st_size if driver.state_path.exists() else None,
+                  environment=env)  # fmt: skip
+    if not throughput_only:
         result["parity"] = parity(args.stream, args.variant, args.seed, predictions, events)
     (out / "result.json").write_text(json.dumps(result, indent=2))
-    print(json.dumps(result, indent=2), flush=True)
+    print(json.dumps({k: v for k, v in result.items() if k != "environment"}, indent=2), flush=True)
 
 
 if __name__ == "__main__":

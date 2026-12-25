@@ -68,3 +68,44 @@ def test_a_gap_in_the_rows_stops_the_run(tmp_path, stream):
     later = np.arange(900, 1500)
     with pytest.raises(RuntimeError, match="rows missing"):
         driver.on_rows(later, y[later], X[later], 1, 0.0, {})
+
+
+def test_a_replayed_batch_id_is_skipped(tmp_path, stream):
+    X, y, _ = stream
+    driver = StreamDriver(tmp_path, len(y), config("C"), BLOCK, WARMUP_BLOCKS)
+    batches = micro_batches(len(y), seed=2)
+    feed(driver, X, y, batches[:3])
+    before = (driver.state["next_row"], driver.state["blocks"], driver.pred_path.stat().st_size)
+    rows = batches[2]
+    driver.on_rows(rows.astype(np.int64), y[rows], X[rows], 2, 0.0, {})  # batch 2 again
+    assert (driver.state["next_row"], driver.state["blocks"], driver.pred_path.stat().st_size) == before
+    assert driver.last["skipped_batch"] is True
+
+
+class Killed(Exception):
+    pass
+
+
+@pytest.mark.parametrize("point,n", [("mid", 7), ("replacement", 1), ("save", 4), ("after_save", 5)])
+def test_a_kill_at_each_point_resumes_to_identical_predictions(tmp_path, stream, monkeypatch, point, n):
+    X, y, reference = stream
+    batches = micro_batches(len(y), seed=3)
+
+    def die(self, where):
+        if self.kill and self.kill[0] == where and self.state["restarts"] == 0:
+            raise Killed(where)
+
+    monkeypatch.setattr(StreamDriver, "_pause", die)
+    first = StreamDriver(tmp_path, len(y), config("C"), BLOCK, WARMUP_BLOCKS, kill=(point, n))
+    with pytest.raises(Killed):
+        feed(first, X, y, batches)
+    if point == "save":
+        assert (tmp_path / "state.pkl.part").exists()  # a half-written state, never read
+    resumed = StreamDriver(tmp_path, len(y), config("C"), BLOCK, WARMUP_BLOCKS)
+    done = resumed.state["last_batch_id"]
+    feed(resumed, X, y, batches[max(done, 0):], first_id=max(done, 0))  # Spark re-delivers the uncommitted batch
+    assert resumed.done and np.array_equal(resumed.predictions(), reference.astype(np.int8))
+    events = [(e["type"], e["row"]) for e in resumed.state["pipeline"].events]
+    whole = StreamDriver(tmp_path / "whole", len(y), config("C"), BLOCK, WARMUP_BLOCKS)
+    feed(whole, X, y, batches)
+    assert events == [(e["type"], e["row"]) for e in whole.state["pipeline"].events]
