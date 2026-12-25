@@ -81,3 +81,4 @@ Large intermediate files go to `BD24_DATA` (default `~/bd24-data`), outside OneD
 - Compare methods on a synthetic stream: `python -m bd24.runners.local` (`--methods C H --out DIR` also writes `events.json`)
 - Final experiments: `python -m bd24.eval.final rehearse` (tuning seeds); `run --confirm` uses the final seeds, once
 - Step 4 real data: `python -m bd24.eval.realdata pilot` (seed 0); `full --confirm` (seeds 100-114, once, resumable: rerun the same command after an interruption); `report full`
+- Step 5 (PowerShell, Docker Desktop running): `docker compose up -d kafka`; `docker compose --profile jobs build spark`; then `python -m bd24.eval.step5 restart|parity|measure|report` (parity and measure skip finished runs); one job by hand: `docker compose run --rm spark /opt/spark/bin/spark-submit --master "local[1]" --driver-memory 2g /app/bd24/runners/spark.py <stream> <variant> <seed> --fresh`

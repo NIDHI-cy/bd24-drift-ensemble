@@ -273,8 +273,8 @@ Checked on the development machine: Windows 11, 12 logical cores, 15.7 GB RAM, J
 
 - **Kafka and Spark run in Docker Compose** (Linux containers). This avoids the Hadoop `winutils` problems of native Windows Spark.
 - Spark 3.5.10 with Python 3.10.12 in the image, Kafka 3.9.2 (versions pinned in `docs/STEP5_PLAN.md`); one Kafka broker in KRaft mode. Spark runs as `local[N]`; vary N to show scaling.
-- **One topic partition** with a fixed `maxOffsetsPerTrigger`, which gives strict order and repeatable batches. Spark repartitions after reading, so scoring is still parallel.
-- `foreachBatch` can re-deliver a batch after a failure. The driver saves the model state after every micro-batch and skips rows it has already processed, so a stopped run resumes and gives the same predictions as an uninterrupted one (Step 5 plan, "Model state and restarts").
+- **One topic partition** with a fixed `maxOffsetsPerTrigger`, which gives strict order and repeatable batches. Parallel scoring across Spark tasks was considered and not built in Step 5.
+- `foreachBatch` can re-deliver a batch after a failure. The driver saves the model state (with the last applied batch ID) after every micro-batch, atomically, and skips any batch at or below that ID, so a killed run resumes and gives the same predictions as an uninterrupted one (Step 5 plan, "Model state and restarts").
 - The ensemble runs on the driver: Spark provides ingestion and micro-batching, not parallel learning.
 - **Keep datasets, checkpoints and runs outside OneDrive**, at the path in the `BD24_DATA` environment variable, to avoid syncing and file locks.
 
@@ -289,6 +289,7 @@ bd24/
   runners/     local.py  spark.py  producer.py
   eval/        recovery.py  headroom.py  detection.py  reference.py
                experiment.py  pilot.py  final.py  datachecks.py
+               realdata.py  kkcheck.py  step5.py
 configs/       one YAML per experiment
 docker/        Dockerfile  compose.yaml
 tests/

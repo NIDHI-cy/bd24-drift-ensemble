@@ -148,16 +148,18 @@ def restart_test() -> list[dict]:
                 raise SystemExit(f"{name}: the job ended before reaching the kill point")
             time.sleep(1)
         killed_at = json.loads(marker.read_text())
+        # the counter is raised before the state is saved, so at "save" and "after_save" it already includes this batch
+        killed_in = killed_at["micro_batches"] + (0 if point in ("save", "after_save") else 1)
         subprocess.run(["docker", "kill", CONTAINER], check=True, capture_output=True)  # SIGKILL, no clean-up
         job.wait()
-        log(f"{name}: killed hard ({point}) in micro-batch {killed_at['micro_batches'] + 1}, rows read up to {killed_at['next_row']:,}")
+        log(f"{name}: killed hard ({point}) in micro-batch {killed_in}, rows read up to {killed_at['next_row']:,}")
         result = run_spark(s, v, seed, tag=tag, fresh=False)
         predictions = np.load(RUNS / name / "predictions.npy")
         timings = [json.loads(line) for line in open(RUNS / name / "timings.jsonl")]
         events = json.loads((RUNS / name / "events.json").read_text())
         p = result["parity"]
         same_length = len(predictions) == len(reference)
-        row = dict(point=point, killed_in_micro_batch=killed_at["micro_batches"] + 1, rows_read_when_killed=killed_at["next_row"],
+        row = dict(point=point, killed_in_micro_batch=killed_in, rows_read_when_killed=killed_at["next_row"],
                    applied_batch_id_when_killed=killed_at["last_batch_id"], restarts=result["restarts"],
                    batches_skipped_on_restart=sum(1 for t in timings if t.get("skipped_batch")),
                    micro_batches=result["micro_batches"], rows=len(predictions),
@@ -339,9 +341,10 @@ def report() -> None:
     reads = pd.DataFrame([dict(run=r["run"], stream=r["stream"], seed=r["seed"], cores=r["cores"], rows_s=r["rows_per_second_first_to_last"],
                                collect_ms_median=r["collect_ms_median"], decode_ms_median=r["decode_ms_median"])
                           for r in results if r.get("read_only")])  # fmt: skip
-    measured.to_csv("results/step5_measurements.csv", index=False)
-    reads.to_csv("results/step5_read_only.csv", index=False)
-    Path("results/step5_measurements.md").write_text(measurement_tables(measured, reads), encoding="utf-8")
+    if len(measured):  # none before step (e)
+        measured.to_csv("results/step5_measurements.csv", index=False)
+        reads.to_csv("results/step5_read_only.csv", index=False)
+        Path("results/step5_measurements.md").write_text(measurement_tables(measured, reads), encoding="utf-8")
 
     if (STEP5 / "restart.json").exists():
         restart = json.loads((STEP5 / "restart.json").read_text())

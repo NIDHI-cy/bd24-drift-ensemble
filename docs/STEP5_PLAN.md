@@ -28,17 +28,15 @@ All services run in Docker Compose on the development machine (Linux containers,
   - check that the batch starts exactly where the previous one ended (otherwise the run stops with an error);
   - then follow the Step 4 order: warm-up batches call `warm_up`, and later ones call `process` (predict, score, detect, update weights, replace, train).
 - **Labels arrive with their rows**, as in Step 4: the same stated assumption.
-- **Failures:** `foreachBatch` can deliver a batch again after a failure. A failed run is restarted from the beginning with a new checkpoint, never resumed (architecture §8).
-- **Two execution modes**, both measured:
-  1. **Driver mode:** the whole batch is handled in the driver. This is the parity reference and likely the fastest at 1,000 rows.
-  2. **Parallel scoring:** the ensemble is broadcast and rows are scored with `mapInPandas` across `N` cores, as planned in the architecture. At 1,000 rows per batch, Spark's per-task overhead may outweigh the gain. That outcome would be reported, not hidden.
+- **Failures:** `foreachBatch` can deliver a batch again after a failure. A failed run resumes from its saved state (see "Model state and restarts"); this replaced the first draft's rule of restarting from the beginning.
+- **Execution mode:** driver mode only. The whole batch is handled in the driver; this is the parity reference.
+  - *Not built:* parallel scoring with `mapInPandas` (the ensemble broadcast and rows scored across `N` cores) was proposed as an optional extra and was not built in this step.
+- **Trigger:** a topic filled in advance is read with `Trigger.AvailableNow`, so the query ends by itself after the last row; nothing interrupts it. Live latency runs use the default trigger and stop the query once it is idle.
 
 ## Parity test
 
 - **Test:** for the same replay and variant, Spark predictions must equal the saved Step 4 predictions row for row, and alarms and replacements must occur at the same rows. Both runners call the same core code on identical batches, so any difference is a bug.
-- **Coverage:**
-  - all 9 method variants on the credit-card and CIC-thinned replays of tuning seed 0 (the pilot replays);
-  - C and A on one CIC natural replay.
+- **Coverage (approved decisions 1 and 2, which replace the first draft):** C, A and H on all five streams of replays 0, 100, 101 and 102 (60 runs). Every other run with 1,000-row blocks (more cores, no state saving, live, restarted) is checked the same way.
 - **Fast check:** a small parity test on a few thousand rows runs inside the container, so it doesn't need a local pyspark install.
 
 ## Measurements
@@ -61,7 +59,8 @@ All services run in Docker Compose on the development machine (Linux containers,
 **Scaling:** `local[1]`, `local[2]` and `local[4]` for both modes, and Kafka-to-Spark read time on its own (a query that only decodes and counts).
 
 **What gets measured:**
-- C (our method) and A (the same ensemble without drift handling), on the credit-card, CIC thinned and CIC natural replays.
+- C (our method) and A (the same ensemble without drift handling), on the credit-card, CIC thinned and CIC natural replays; H at `local[1]` too, from its parity runs.
+- C with and without saving the model state after each micro-batch, so the cost of fault tolerance is reported separately.
 - 3 replays per stream, each run once. The batch baselines are not streaming systems and are not run here; their Step 4 runtimes stand as the comparison.
 - Every result records the machine, the Docker memory limit, the core count and the commit.
 
@@ -109,10 +108,11 @@ All services run in Docker Compose on the development machine (Linux containers,
 - **Micro-batches are aligned to Step 4 batches** by row number, not by trust in Spark's batch boundaries.
   - Rows are processed in exact 1,000-row blocks starting at row 0; a partial block waits in the state for the next micro-batch.
   - In a normal run every micro-batch is exactly one block. Micro-batches of any other size are counted and reported.
-- **Restart test (step c):**
-  1. The job is stopped hard (the process exits) after a set number of micro-batches.
+- **Idempotency:** the state also records the ID of the last micro-batch it applied. A batch with an ID at or below it is skipped on restart (Spark delivers it again when the state was saved but the batch was not yet committed). The row check above stays as a second safety net.
+- **Restart test (step c):** C on cic_natural, replay 0 (the most replacements, 108).
+  1. The Spark container is killed hard with `docker kill` (SIGKILL) at each of four points, one run per point: inside a micro-batch after its block was learned in memory and before anything was written (micro-batch 600); right after the micro-batch with the 20th replacement; halfway through writing the state file (micro-batch 1,000); after the state was saved but before Spark committed the batch (micro-batch 1,200).
   2. It is started again with the same checkpoint and state.
-  3. The resumed run's predictions must be identical, row for row, to an uninterrupted run's.
+  3. Pass: predictions, alarm rows and replacement rows identical to the uninterrupted run on every row, one restart, and exactly one batch skipped by its ID in the last case (none in the others).
 - This replaces the architecture's earlier rule ("restart from the beginning; do not resume").
 
 ## Pinned versions
