@@ -12,9 +12,6 @@ import argparse
 import time
 
 import numpy as np
-from confluent_kafka import Consumer, KafkaException, Producer, TopicPartition
-from confluent_kafka.admin import AdminClient, NewTopic
-
 from bd24.eval.experiment import DATA
 from bd24.eval.realdata import load_meta
 from bd24.runners.codec import encode, topic_name
@@ -28,6 +25,8 @@ def replay_folder(seed: int):
 
 
 def end_offset(bootstrap: str, topic: str) -> int:
+    from confluent_kafka import Consumer, TopicPartition
+
     consumer = Consumer({"bootstrap.servers": bootstrap, "group.id": "bd24-check", "enable.auto.commit": False})
     try:
         return consumer.get_watermark_offsets(TopicPartition(topic, 0), timeout=30)[1]
@@ -35,9 +34,11 @@ def end_offset(bootstrap: str, topic: str) -> int:
         consumer.close()
 
 
-def ensure_topic(admin: AdminClient, bootstrap: str, topic: str, rows: int, recreate: bool) -> bool:
+def ensure_topic(admin, bootstrap: str, topic: str, rows: int, recreate: bool) -> bool:
     """True if the topic must be filled. A topic already holding exactly the
     replay is kept; anything else needs --recreate."""
+    from confluent_kafka.admin import NewTopic
+
     if topic in admin.list_topics(timeout=30).topics:
         held = end_offset(bootstrap, topic)
         if held == rows and not recreate:
@@ -55,6 +56,9 @@ def ensure_topic(admin: AdminClient, bootstrap: str, topic: str, rows: int, recr
 
 
 def produce(stream: str, seed: int, bootstrap: str, rate: float, recreate: bool) -> dict:
+    from confluent_kafka import KafkaException, Producer  # imported here: the Kafka client exists only in the image
+    from confluent_kafka.admin import AdminClient
+
     folder = replay_folder(seed)
     meta = load_meta(folder, stream, seed)
     X = np.load(folder / "streams" / f"{stream}_{seed}_X.npy", mmap_mode="r")

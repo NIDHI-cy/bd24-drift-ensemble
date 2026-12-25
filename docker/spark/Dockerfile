@@ -20,6 +20,9 @@ RUN cd /opt/spark/jars && printf '%s\n' \
 COPY docker/spark/requirements.txt /tmp/requirements.txt
 RUN python3 -m pip install --no-cache-dir -r /tmp/requirements.txt
 
+# Working space for model state and Spark checkpoints (a named volume; fast Linux disk).
+RUN mkdir /work && chown spark:spark /work
+
 USER spark
 ENV PYTHONPATH=/app BD24_DATA=/data OMP_NUM_THREADS=1 PYTHONHASHSEED=0
 WORKDIR /app

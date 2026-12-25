@@ -6,7 +6,8 @@
 #   docker compose down            # removes Kafka and its topics
 #
 # The data folder (BD24_DATA on the host, default %USERPROFILE%/bd24-data) is
-# mounted at /data; the project is mounted read-only at /app.
+# mounted at /data; the project is mounted read-only at /app. Model state and
+# Spark checkpoints live in the named volume `work` (/work), on the Linux side.
 name: bd24
 
 services:
@@ -46,3 +47,7 @@ services:
     volumes:
       - .:/app:ro
       - ${BD24_DATA:-${USERPROFILE}/bd24-data}:/data
+      - work:/work  # model state and checkpoints, kept between runs for restarts
+
+volumes:
+  work:
