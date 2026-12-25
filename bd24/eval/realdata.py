@@ -228,6 +228,16 @@ def rates(p: np.ndarray, y: np.ndarray, mask: np.ndarray) -> dict:
     return dict(recall=recall, fpr=fpr, gmean=float(np.sqrt(recall * (1 - fpr))))
 
 
+def alerts(p: np.ndarray, y: np.ndarray, mask: np.ndarray) -> dict:
+    """False alerts: precision of the positive predictions, counts, and false
+    positives per true positive. Undefined (NaN) without any positive prediction
+    or any true positive."""
+    tp = int(((p == 1) & (y == 1) & mask).sum())
+    fp = int(((p == 1) & (y == 0) & mask).sum())
+    return dict(precision=tp / (tp + fp) if tp + fp else np.nan, true_positives=tp, false_positives=fp,
+                fp_per_tp=fp / tp if tp else np.nan)  # fmt: skip
+
+
 def span_gmean(p, y, lo: int, hi: int) -> float:
     mask = np.zeros(len(y), bool)
     mask[lo:hi] = True
@@ -296,6 +306,7 @@ def score_run(meta: dict, record: dict) -> dict:
         return row | dict(error=record["error"].strip().splitlines()[-1])
     whole = rates(p, y, scored)
     row |= dict(prequential_gmean=whole["gmean"], positive_recall=whole["recall"], fpr=whole["fpr"])
+    row |= alerts(p, y, scored)
     if meta["stream"].startswith("cic"):
         blocks = block_scores(p, y, meta["kind"], meta["kind_names"], warm)
         row["post_drift_gmean"] = float(np.mean([b["window_gmean"] for b in blocks.values()]))
@@ -540,6 +551,15 @@ def spread(values) -> str:
     return f"{np.median(v):.3f} [{v.min():.3f}, {v.max():.3f}]"
 
 
+def spread_n(values, digits: int = 3) -> str:
+    """Like `spread`, and says how many replays it covers when some are undefined."""
+    v = np.asarray([x for x in values if x is not None and x == x], dtype=float)
+    if len(v) == 0:
+        return f"undefined (0 of {len(values)})"
+    cell = f"{np.median(v):.{digits}f} [{v.min():.{digits}f}, {v.max():.{digits}f}]"
+    return cell + (f" ({len(v)} of {len(values)})" if len(v) < len(values) else "")
+
+
 def paired(rows: list[dict], stream: str, metric: str, a: str, b: str) -> np.ndarray:
     by = {(r["variant"], r["seed"]): r.get(metric) for r in rows if r["stream"] == stream and not r.get("error")}
     seeds = sorted({s for v, s in by if v == a} & {s for v, s in by if v == b})
@@ -580,6 +600,18 @@ def full_tables(rows: list[dict], folder: Path, seeds) -> str:
                     up, down = (d > TIE).sum(), (d < -TIE).sum()
                     lines.append(f"| {a}-{b} | {np.median(d):+.4f} | [{d.min():+.4f}, {d.max():+.4f}] | {up} | {len(d) - up - down} | {down} |")
             out += table(f"Paired differences: {metric}", ["Comparison", "median", "range", ">0", "equal", "<0"], lines)
+        cols = ["precision", "false_positives", "true_positives", "fp_per_tp", "fpr"]
+        out += table("Precision and false alerts (added after the run, from the same saved predictions)", ["Variant", "precision", "false positives", "true positives", "false positives per true positive", "fpr"],
+                     ["| " + v + " | " + " | ".join(spread_n(get(v, c), 0 if c.endswith("positives") else 4 if c == "fpr" else 3) for c in cols) + " |" for v in variants])  # fmt: skip
+        lines = []
+        for metric in ("precision", "fpr"):
+            d = paired(rows, stream, metric, "C", "KF50")
+            d = d[~np.isnan(d)]
+            if len(d):
+                up, down = (d > TIE).sum(), (d < -TIE).sum()
+                lines.append(f"| {metric} | {np.median(d):+.4f} | [{d.min():+.4f}, {d.max():+.4f}] | {up} | {len(d) - up - down} | {down} |")
+        if lines:
+            out += table("Paired differences C-KF50: precision and FPR", ["Metric", "median", "range", ">0", "equal", "<0"], lines)
         if stream in CONTROL:
             cols = ["gmean_before", "gmean_after", "control_after", "lost_after", "gmean_rest", "recovery_positives"]
             lines = []

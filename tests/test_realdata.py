@@ -151,3 +151,13 @@ def test_paired_differences_and_lost_to_drift():
     assert rd.paired(rows, "credit_drift", "prequential_gmean", "C", "A") == pytest.approx([0.1, -0.05])
     rd.add_control(rows)
     assert rows[0]["lost_after"] == pytest.approx(0.05) and np.isnan(rows[2]["lost_after"])
+
+
+def test_alerts_count_false_positives_per_true_positive():
+    y = np.array([1, 1, 0, 0, 0, 1])
+    p = np.array([1, 0, 1, 1, 0, 1])
+    out = rd.alerts(p, y, np.ones(6, bool))
+    assert out == dict(precision=0.5, true_positives=2, false_positives=2, fp_per_tp=1.0)
+    none = rd.alerts(np.zeros(6, int), y, np.ones(6, bool))
+    assert np.isnan(none["precision"]) and np.isnan(none["fp_per_tp"]) and none["false_positives"] == 0
+    assert rd.spread_n([0.5, np.nan, 0.7]) == "0.600 [0.500, 0.700] (2 of 3)"

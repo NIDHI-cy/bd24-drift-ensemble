@@ -1,0 +1,23 @@
+{
+  "stream": "cic_natural",
+  "seed": 100,
+  "sample": 20000,
+  "sample_attacks": 6007,
+  "training_rows": 568802,
+  "training_attacks": 284401,
+  "same_as_saved_run": 1.0,
+  "agreement": 0.82455,
+  "agreement_attacks": 0.6878641584817713,
+  "agreement_benign": 0.8832273279496892,
+  "kk": {
+    "recall": 0.3121358415182287,
+    "fpr": 0.11677267205031087,
+    "gmean": 0.525058954081799
+  },
+  "exact_5nn": {
+    "recall": 0.0,
+    "fpr": 0.0,
+    "gmean": 0.0
+  },
+  "seconds": 142.14594690001104
+}
