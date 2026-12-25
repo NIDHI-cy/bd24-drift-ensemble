@@ -108,3 +108,46 @@ def test_estimate_is_never_shorter_than_the_longest_run():
             dict(variant="KF200", total_seconds=1e9)]  # fmt: skip
     e = rd.estimate(rows, workers=100, replays=1)
     assert e["cpu_hours"] == 11 and e["wall_hours"] == 10
+
+
+def test_full_run_drops_kk50_and_kf200():
+    for stream in rd.STREAMS:
+        full = rd.variants_for(stream, full=True)
+        assert "KK50" not in full and "KF200" not in full and "KK" in full and "C" in full
+    assert "KF50" in rd.variants_for("cic_natural", full=True)
+
+
+def test_full_run_order():
+    tasks = [(s, v, seed) for _, s, v, seed in rd.full_tasks("x", (100, 101))]
+    streams = [s for s, _, _ in tasks]
+    assert streams.index("cic_natural") > max(i for i, s in enumerate(streams) if s.startswith("credit"))
+    assert streams.index("cic_thinned") > max(i for i, s in enumerate(streams) if s == "cic_natural")
+    natural = [v for s, v, _ in tasks if s == "cic_natural"][::2]
+    assert natural[:7] == ["N", "A", "C", "H", "S", "KF", "KF50"]
+    assert sorted(natural[7:]) == ["A10", "B", "D", "E", "KK"]
+    assert {seed for *_, seed in tasks} == {100, 101} and len(tasks) == len(set(tasks))
+
+
+def test_run_resumes_skipping_finished_and_redoing_partial(tmp_path):
+    tiny_stream(tmp_path)
+    rd.run_task((tmp_path, "credit_drift", "A", 0))
+    finished = tmp_path / "runs" / "credit_drift_A_0.pkl"
+    stamp = finished.stat().st_mtime_ns
+    partial = tmp_path / "runs" / "credit_drift_N_0.pkl.part"
+    partial.write_bytes(b"cut off")
+    tasks = [(tmp_path, "credit_drift", v, 0) for v in ("A", "N")]
+    rd.run_all(tmp_path, (0,), 1, tasks, expected={("credit_drift", "N"): 5.0})
+    assert finished.stat().st_mtime_ns == stamp and not partial.exists()
+    with open(tmp_path / "runs" / "credit_drift_N_0.pkl", "rb") as f:
+        assert pickle.load(f)["error"] is None
+    log = (tmp_path / "progress.log").read_text()
+    assert "1 of 2 finished before" in log and "1/1 credit_drift_N_0.pkl" in log and "left" in log
+
+
+def test_paired_differences_and_lost_to_drift():
+    rows = [dict(stream="credit_drift", variant=v, seed=s, prequential_gmean=g, gmean_after=g)
+            for v, s, g in (("C", 1, 0.9), ("A", 1, 0.8), ("C", 2, 0.7), ("A", 2, 0.75))]  # fmt: skip
+    rows += [dict(stream="credit_control", variant="C", seed=1, gmean_after=0.95)]
+    assert rd.paired(rows, "credit_drift", "prequential_gmean", "C", "A") == pytest.approx([0.1, -0.05])
+    rd.add_control(rows)
+    assert rows[0]["lost_after"] == pytest.approx(0.05) and np.isnan(rows[2]["lost_after"])

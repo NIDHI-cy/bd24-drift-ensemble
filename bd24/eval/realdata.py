@@ -2,6 +2,8 @@
 
     python -m bd24.eval.realdata pilot              # replay seed 0, every stream and variant
     python -m bd24.eval.realdata report pilot
+    python -m bd24.eval.realdata full --confirm     # replay seeds 100-114, once; resumable
+    python -m bd24.eval.realdata report full
 
 Each replay is built once: rows chosen, features prepared on its warm-up, drift
 injected, then saved so every variant reads identical rows. Scores are computed
@@ -10,11 +12,13 @@ by the same code. Positive class: attack or fraud.
 """
 
 import argparse
+import datetime
 import json
 import multiprocessing
 import os
 import pickle
 import platform
+import subprocess
 import time
 import traceback
 from concurrent.futures import ProcessPoolExecutor
@@ -51,16 +55,36 @@ CONTROL = {"credit_drift": "credit_control", "cic_thinned_drift": "cic_thinned"}
 # Variant E needs a fixed schedule; it was matched to C on synthetic streams at 1% and 0.2%.
 SCHEDULE_RATIO = {"cic_natural": 0.01}  # all other streams: 0.002, the closest rate
 
+FULL_SEEDS = tuple(range(100, 115))
+# KF200 ran only for the retraining rule (it failed). KK50 was dropped for runtime
+# after the pilot, before any final result existed (docs/STEP4_ANALYSIS_PLAN.md).
+FULL_DROPPED = ("KF200", "KK50")
+# Full-run order: datasets in turn; within one, these variants first, then the rest.
+DATASETS = {"credit": ("credit_control", "credit_drift"), "cic_natural": ("cic_natural",),
+            "cic_thinned": ("cic_thinned", "cic_thinned_drift")}  # fmt: skip
+PRIORITY = (("N", "A", "C", "H", "S"), ("KF", "KF50"))
 
-def variants_for(stream: str) -> tuple[str, ...]:
+
+def variants_for(stream: str, full: bool = False) -> tuple[str, ...]:
     """Retrained baselines are left out of the small injected CIC-IDS2017 run;
-    the 200-batch schedule runs only to check the retraining rule."""
+    the 200-batch schedule runs only to check the retraining rule (pilot)."""
     base = (*METHODS, "KF", "KF50", "KK", "KK50")
     if stream == "cic_thinned_drift":
-        return (*METHODS, "KF", "KK")
-    if stream in ("cic_natural", "cic_thinned"):
-        return (*base, "KF200")
-    return base
+        out = (*METHODS, "KF", "KK")
+    elif stream in ("cic_natural", "cic_thinned"):
+        out = (*base, "KF200")
+    else:
+        out = base
+    return tuple(v for v in out if v not in FULL_DROPPED) if full else out
+
+
+def save_atomic(path: Path, write) -> None:
+    """Write to a temporary file, then rename: a file under its final name is
+    always complete, so an interrupted run leaves nothing that looks finished."""
+    tmp = path.with_name(path.name + ".part")
+    with open(tmp, "wb") as f:
+        write(f)
+    os.replace(tmp, path)
 
 
 def replay_mask(n: int, seed: int) -> np.ndarray:
@@ -113,9 +137,8 @@ def build_stream(name: str, seed: int, folder: Path) -> dict:
         kept_per_type={k: int((kind == k).sum()) for k in names},
     )  # fmt: skip
     (folder / "streams").mkdir(parents=True, exist_ok=True)
-    np.save(folder / "streams" / f"{name}_{seed}_X.npy", X)
-    with open(folder / "streams" / f"{name}_{seed}.pkl", "wb") as f:
-        pickle.dump(meta, f)
+    save_atomic(folder / "streams" / f"{name}_{seed}_X.npy", lambda f: np.save(f, X))
+    save_atomic(folder / "streams" / f"{name}_{seed}.pkl", lambda f: pickle.dump(meta, f))  # last: marks it built
     return meta
 
 
@@ -189,8 +212,7 @@ def run_task(task: tuple[Path, str, str, int]) -> str:
         record["error"] = traceback.format_exc()
     record |= dict(machine=platform.processor(), cores=os.cpu_count(), threads=os.environ.get("OMP_NUM_THREADS"),
                    workers=os.environ.get("BD24_WORKERS"), peak_memory_gb=peak_memory_gb())
-    with open(out, "wb") as f:
-        pickle.dump(record, f)
+    save_atomic(out, lambda f: pickle.dump(record, f))
     status = "ERROR" if record["error"] else f"{record['total_seconds']:.0f}s"
     return f"{out.name}: {status}"
 
@@ -304,24 +326,105 @@ def tasks_for(folder: Path, seeds) -> list:
     return sorted(tasks, key=cost, reverse=True)  # longest first
 
 
-def build_all(folder: Path, seeds, workers: int) -> None:
-    jobs = [(s, seed) for seed in seeds for s in STREAMS if not (folder / "streams" / f"{s}_{seed}.pkl").exists()]
+def full_tasks(folder: Path, seeds) -> list:
+    """Credit card, then CIC natural, then CIC thinned (with its injected run).
+    Within a dataset: N, A, C, H, S, then KF and KF50, then the rest; each
+    variant over all replays before the next."""
+    def rank(v):
+        return next((i for i, group in enumerate(PRIORITY) if v in group), len(PRIORITY))
+    out = []
+    for streams in DATASETS.values():
+        tasks = [(folder, s, v, seed) for s in streams for v in variants_for(s, full=True) for seed in seeds]
+        out += sorted(tasks, key=lambda t: (rank(t[2]), METHODS.index(t[2]) if t[2] in METHODS else 99 + list(BASELINES).index(t[2]), t[3], streams.index(t[1])))  # fmt: skip
+    return out
+
+
+def build_all(folder: Path, seeds, workers: int, streams=STREAMS) -> None:
+    jobs = [(s, seed) for seed in seeds for s in streams if not (folder / "streams" / f"{s}_{seed}.pkl").exists()]
     with ProcessPoolExecutor(max(1, min(workers, len(jobs)))) as pool:
         for meta in pool.map(build_stream, *zip(*jobs), [folder] * len(jobs)) if jobs else []:
             print(f"built {meta['stream']} seed {meta['seed']}: {meta['rows']:,} rows, warm-up {meta['warmup']:,}", flush=True)
 
 
-def run_all(folder: Path, seeds, workers: int) -> None:
-    """A fresh process per task, so its peak memory is its own."""
+def run_all(folder: Path, seeds, workers: int, tasks=None, expected=None) -> None:
+    """A fresh process per task, so its peak memory is its own. Finished tasks
+    (a complete result file) are skipped; partly done ones start again.
+    `expected` (seconds per stream and variant, from the pilot) gives the
+    estimated time remaining, scaled by how fast the finished tasks actually ran."""
     os.environ["BD24_WORKERS"] = str(workers)
-    with multiprocessing.Pool(workers, maxtasksperchild=1) as pool:
-        for message in pool.imap(run_task, tasks_for(folder, seeds)):
-            print(message, flush=True)
+    tasks = tasks_for(folder, seeds) if tasks is None else tasks
+    todo = [t for t in tasks if not (folder / "runs" / f"{t[1]}_{t[2]}_{t[3]}.pkl").exists()]
+    for stale in (folder / "runs").glob("*.part") if (folder / "runs").exists() else []:
+        stale.unlink()  # left by an interrupted task, which runs again
+    expect = lambda t: (expected or {}).get((t[1], t[2]), 60.0)  # noqa: E731
+    log = folder / "progress.log"
+    begin, done_expected = time.time(), 0.0
+    remaining = sum(map(expect, todo))
+    progress(log, f"start: {len(tasks) - len(todo)} of {len(tasks)} finished before, {len(todo)} to run on {workers} workers")
+    with multiprocessing.Pool(workers, maxtasksperchild=1) as pool:  # started in order, logged as they end
+        for i, (task, message) in enumerate(pool.imap_unordered(run_one, todo), start=1):
+            done_expected += expect(task)
+            remaining -= expect(task)
+            speed = (time.time() - begin) / done_expected  # actual seconds per expected second, both workers busy
+            eta = datetime.timedelta(seconds=round(remaining * speed))
+            progress(log, f"{i}/{len(todo)} {message} | elapsed {datetime.timedelta(seconds=round(time.time() - begin))}, about {eta} left")
 
 
-def report(folder: Path, seeds, prefix: str) -> list[dict]:
+def run_one(task):
+    return task, run_task(task)
+
+
+def progress(log: Path, message: str) -> None:
+    line = f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S} {message}"
+    print(line, flush=True)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "a", encoding="utf-8") as f:
+        f.write(line + "\n")
+
+
+def pilot_seconds(path="results/step4_pilot_runs.csv") -> dict:
+    runs = pd.read_csv(path)
+    return {(r.stream, r.variant): float(r.total_seconds) for r in runs.itertuples() if r.total_seconds == r.total_seconds}
+
+
+def git(*args) -> str:
+    return subprocess.run(["git", *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def record_provenance(folder: Path) -> dict:
+    """The full run belongs to one commit: refuse to continue it on another."""
+    from importlib.metadata import version
+
+    path, commit = folder / "about.json", git("rev-parse", "HEAD")
+    if git("status", "--porcelain", "--untracked-files=no", "bd24"):
+        raise SystemExit("bd24 has uncommitted changes: commit before the full run")
+    if path.exists():
+        about = json.loads(path.read_text())
+        if about["commit"] != commit:
+            raise SystemExit(f"{folder} belongs to commit {about['commit']}, not {commit}: settings may not change mid-run")
+        return about
+    about = dict(commit=commit, tags=git("tag", "--points-at", "HEAD").split(), seeds=list(FULL_SEEDS),
+                 python=platform.python_version(), platform=platform.platform(), machine=platform.processor(),
+                 cores=os.cpu_count(), packages={p: version(p) for p in ("numpy", "scipy", "scikit-learn", "river", "pandas")})  # fmt: skip
+    folder.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(about, indent=2))
+    return about
+
+
+def run_full(folder: Path, workers: int) -> None:
+    about = record_provenance(folder)
+    progress(folder / "progress.log", f"full run at commit {about['commit']} {about['tags']}, seeds {FULL_SEEDS[0]}-{FULL_SEEDS[-1]}")
+    expected, tasks = pilot_seconds(), full_tasks(folder, FULL_SEEDS)
+    for name, streams in DATASETS.items():
+        build_all(folder, FULL_SEEDS, workers, streams)
+        progress(folder / "progress.log", f"{name}: streams built")
+        run_all(folder, FULL_SEEDS, workers, [t for t in tasks if t[1] in streams], expected)
+    progress(folder / "progress.log", "full run finished")
+
+
+def report(folder: Path, seeds, prefix: str, tasks=None) -> list[dict]:
     rows = []
-    for _, stream, variant, seed in tasks_for(folder, seeds):
+    for _, stream, variant, seed in tasks_for(folder, seeds) if tasks is None else tasks:
         path = folder / "runs" / f"{stream}_{variant}_{seed}.pkl"
         if path.exists():
             with open(path, "rb") as f:
@@ -401,12 +504,189 @@ def estimate(rows: list[dict], workers: int, replays: int = 15) -> dict:
     return dict(cpu_hours=cpu / 3600, wall_hours=max(cpu / workers, max(seconds)) / 3600, workers=workers)
 
 
+# ---------------------------------------------------------------- full-run report (fixed before the run)
+
+# Paired differences within each replay (first minus second).
+COMPARISONS = (("C", "A"), ("C", "A10"), ("C", "H"), ("C", "B"), ("C", "D"), ("C", "E"), ("C", "S"),
+               ("A", "N"), ("C", "KF50"), ("C", "KK"))  # fmt: skip
+SHOWN = (*METHODS, "KF", "KF50", "KK")
+TIE = 1e-9  # differences smaller than this count as equal
+
+
+def headline(stream: str) -> list[str]:
+    out = ["prequential_gmean"]
+    if stream in ("cic_natural", "cic_thinned"):
+        out.append("post_drift_gmean")
+    if stream in CONTROL:
+        out.append("lost_after")
+    return out
+
+
+def add_control(rows: list[dict]) -> None:
+    """lost_after: G-mean over the 100 positives after the drift row in the
+    control replay minus the same in the injected replay."""
+    control = {(r["stream"], r["variant"], r["seed"]): r for r in rows}
+    for r in rows:
+        if r["stream"] in CONTROL and not r.get("error"):
+            c = control.get((CONTROL[r["stream"]], r["variant"], r["seed"]), {})
+            r["control_after"] = c.get("gmean_after", np.nan)
+            r["lost_after"] = r["control_after"] - r["gmean_after"]
+
+
+def spread(values) -> str:
+    v = np.asarray([x for x in values if x is not None and x == x], dtype=float)
+    if len(v) == 0:
+        return "-"
+    return f"{np.median(v):.3f} [{v.min():.3f}, {v.max():.3f}]"
+
+
+def paired(rows: list[dict], stream: str, metric: str, a: str, b: str) -> np.ndarray:
+    by = {(r["variant"], r["seed"]): r.get(metric) for r in rows if r["stream"] == stream and not r.get("error")}
+    seeds = sorted({s for v, s in by if v == a} & {s for v, s in by if v == b})
+    return np.array([by[(a, s)] - by[(b, s)] for s in seeds], dtype=float)
+
+
+def full_tables(rows: list[dict], folder: Path, seeds) -> str:
+    def table(title, header, lines):
+        return ["", f"### {title}", "", "| " + " | ".join(header) + " |", "|---" * len(header) + "|", *lines]
+
+    errors = [r for r in rows if r.get("error")]
+    about = json.loads((folder / "about.json").read_text()) if (folder / "about.json").exists() else {}
+    out = [f"# Step 4 full run (replay seeds {seeds[0]}-{seeds[-1]})", "",
+           f"Commit {about.get('commit', '?')} {about.get('tags', '')}. {len(rows)} runs, {len(errors)} failed."
+           + "".join(f"\n- {r['stream']} {r['variant']} seed {r['seed']}: {r['error']}" for r in errors), "",
+           "Cells: median [min, max] over the replays. Paired differences are taken within each replay; "
+           "`>0` counts the replays where the first variant is higher. No p-values. The replays share most "
+           "of their rows, so they are not independent samples."]  # fmt: skip
+    for stream in STREAMS:
+        part = [r for r in rows if r["stream"] == stream and not r.get("error")]
+        if not part:
+            continue
+        meta = load_meta(folder, stream, seeds[0])
+        variants = [v for v in SHOWN if any(r["variant"] == v for r in part)]
+        get = lambda v, c: [r.get(c) for r in part if r["variant"] == v]  # noqa: E731
+        out += ["", f"## {stream}", "", f"Replays: {len({r['seed'] for r in part})}. "
+                f"Scored positives per replay: {spread([r['positives_before'] + r['positives_after'] for r in part if 'positives_before' in r]) if stream in CONTROL or stream in CONTROL.values() else '-'}."]  # fmt: skip
+        cols = ["prequential_gmean", "positive_recall", "fpr"]
+        if stream.startswith("cic"):
+            cols += ["post_drift_gmean", "fpr_benign_stretches", "first_gmean", "first_recall", "first_fpr"]
+        cols += ["alarms", "replacements"]
+        out += table("Scores", ["Variant", *cols], ["| " + v + " | " + " | ".join(spread(get(v, c)) for c in cols) + " |" for v in variants])
+        for metric in headline(stream):
+            lines = []
+            for a, b in COMPARISONS:
+                d = paired(rows, stream, metric, a, b)
+                if len(d):
+                    up, down = (d > TIE).sum(), (d < -TIE).sum()
+                    lines.append(f"| {a}-{b} | {np.median(d):+.4f} | [{d.min():+.4f}, {d.max():+.4f}] | {up} | {len(d) - up - down} | {down} |")
+            out += table(f"Paired differences: {metric}", ["Comparison", "median", "range", ">0", "equal", "<0"], lines)
+        if stream in CONTROL:
+            cols = ["gmean_before", "gmean_after", "control_after", "lost_after", "gmean_rest", "recovery_positives"]
+            lines = []
+            for v in variants:
+                status = pd.Series([r.get("recovery_status") for r in part if r["variant"] == v]).value_counts()
+                lines.append("| " + v + " | " + " | ".join(spread(get(v, c)) for c in cols) + " | " + ", ".join(f"{k} {n}" for k, n in status.items()) + " |")
+            out += table(f"Injected drift beside the uninjected control (drift cosine {spread([load_meta(folder, stream, s)['cosine'] for s in seeds if (folder / 'streams' / f'{stream}_{s}.pkl').exists()])})",
+                         ["Variant", "G-mean before", "after", "control after", "lost to drift", "after to end", "positives to recover", "recovery"], lines)  # fmt: skip
+        if stream in ("cic_natural", "cic_thinned"):
+            blocks = sorted({k for r in part for k in r if k.startswith("recall[")})
+            out += table("Attack recall per block (median over replays)", ["Variant", *[b[7:-1] for b in blocks]],
+                         ["| " + v + " | " + " | ".join(f"{np.nanmedian(np.asarray(get(v, b), float)):.3f}" for b in blocks) + " |" for v in variants])  # fmt: skip
+        cols = ["total_seconds", "initial_seconds", "retrain_seconds", "rows_per_second", "ms_per_batch", "ms_per_batch_p95", "peak_memory_gb"]
+        out += table("Runtime", ["Variant", "total s", "warm-up training s", "retraining s", "rows/s", "ms/batch", "ms/batch p95", "peak GB"],
+                     ["| " + v + " | " + " | ".join(spread(get(v, c)) for c in cols) + " |" for v in variants])  # fmt: skip
+    return "\n".join(out) + "\n"
+
+
+def plots(rows: list[dict], prefix: str) -> list[str]:
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    ok = [r for r in rows if not r.get("error")]
+    streams = [s for s in STREAMS if any(r["stream"] == s for r in ok)]
+    files = []
+
+    def strip(ax, groups, labels):
+        for i, values in enumerate(groups):
+            v = np.asarray([x for x in values if x == x], float)
+            ax.plot(np.full(len(v), i) + np.linspace(-0.15, 0.15, len(v)), v, "o", ms=3, alpha=0.6, color="#0072B2")
+            if len(v):
+                ax.plot([i - 0.3, i + 0.3], [np.median(v)] * 2, color="black", lw=1.5)
+        ax.set_xticks(range(len(labels)), labels, rotation=45)
+
+    def figure(name, panels, draw, ylabel, zero=False):
+        cols = min(4, len(panels))
+        rows_ = -(-len(panels) // cols)
+        fig, axes = plt.subplots(rows_, cols, figsize=(4.2 * cols, 3.8 * rows_), constrained_layout=True, squeeze=False)
+        for ax in axes.flat[len(panels):]:
+            ax.axis("off")
+        for ax, panel in zip(axes.flat, panels):
+            draw(ax, panel)
+            if zero:
+                ax.axhline(0, color="grey", lw=0.8)
+            ax.set_title(panel if isinstance(panel, str) else panel[0], fontsize=10)
+            ax.set_ylabel(ylabel)
+        path = f"results/{prefix}_{name}.png"
+        fig.savefig(path, dpi=110)
+        plt.close(fig)
+        files.append(path)
+
+    def by_variant(stream, metric):
+        variants = [v for v in SHOWN if any(r["stream"] == stream and r["variant"] == v for r in ok)]
+        return [[r.get(metric, np.nan) for r in ok if r["stream"] == stream and r["variant"] == v] for v in variants], variants
+
+    figure("gmean", streams, lambda ax, s: strip(ax, *by_variant(s, "prequential_gmean")), "prequential G-mean (one dot per replay)")
+    cic = [s for s in ("cic_natural", "cic_thinned") if s in streams]
+    if cic:
+        figure("post_drift", cic, lambda ax, s: strip(ax, *by_variant(s, "post_drift_gmean")), "post-drift G-mean")
+    panels = [(f"{s}: {m}", s, m) for s in streams for m in headline(s) if m != "lost_after"]
+    figure("paired", panels, lambda ax, p: strip(ax, [paired(rows, p[1], p[2], a, b) for a, b in COMPARISONS],
+                                                 [f"{a}-{b}" for a, b in COMPARISONS]), "paired difference", zero=True)  # fmt: skip
+    drift = [s for s in CONTROL if s in streams]
+    if drift:
+        figure("lost_to_drift", drift, lambda ax, s: strip(ax, *by_variant(s, "lost_after")), "G-mean lost to the drift (control - injected)", zero=True)
+    figure("throughput", streams, lambda ax, s: (strip(ax, *by_variant(s, "rows_per_second")), ax.set_yscale("log")), "rows per second")
+    if cic:
+        fig, axes = plt.subplots(1, len(cic), figsize=(7 * len(cic), 4.5), constrained_layout=True, squeeze=False)
+        for ax, s in zip(axes[0], cic):
+            part = [r for r in ok if r["stream"] == s]
+            variants = [v for v in SHOWN if any(r["variant"] == v for r in part)]
+            blocks = sorted({k for r in part for k in r if k.startswith("recall[")})
+            grid = np.array([[np.nanmedian([r.get(b, np.nan) for r in part if r["variant"] == v]) for b in blocks] for v in variants])
+            image = ax.imshow(grid, vmin=0, vmax=1, cmap="viridis", aspect="auto")
+            ax.set_xticks(range(len(blocks)), [b[7:-1] for b in blocks], rotation=60, ha="right", fontsize=8)
+            ax.set_yticks(range(len(variants)), variants)
+            ax.set_title(f"{s}: median attack recall per block", fontsize=10)
+        fig.colorbar(image, ax=axes[0].tolist(), shrink=0.8)
+        path = f"results/{prefix}_block_recall.png"
+        fig.savefig(path, dpi=110)
+        plt.close(fig)
+        files.append(path)
+    return files
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("stage", choices=["pilot", "report"])
-    parser.add_argument("which", nargs="?", default="pilot")
+    parser.add_argument("stage", choices=["pilot", "full", "report"])
+    parser.add_argument("which", nargs="?", default="pilot", choices=["pilot", "full"])
     parser.add_argument("--workers", type=int, default=2)
+    parser.add_argument("--confirm", action="store_true", help="needed to use the final seeds 100-114")
     args = parser.parse_args()
+    if args.stage == "full" or args.which == "full":
+        folder = DATA / "step4_full"
+        if args.stage == "full":
+            if not args.confirm:
+                parser.error("the final seeds are used once: add --confirm")
+            run_full(folder, args.workers)
+        rows = report(folder, FULL_SEEDS, "step4_full", full_tasks(folder, FULL_SEEDS))
+        add_control(rows)
+        text = full_tables(rows, folder, FULL_SEEDS)
+        files = plots(rows, "step4_full")
+        Path("results/step4_full.md").write_text(text + "\nPlots: " + ", ".join(f"`{f}`" for f in files) + "\n", encoding="utf-8")
+        print(text)
+        return
     folder, seeds = DATA / "step4_pilot", (0,)
     if args.stage == "pilot":
         build_all(folder, seeds, min(args.workers, 3))  # building holds a whole dataset in memory

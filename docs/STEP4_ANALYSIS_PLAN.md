@@ -153,3 +153,52 @@ Otherwise they use 50 and accept about 11 hours. The training window is never sh
 - Thinned: post-drift G-mean 0.179 against 0.473 (gap 0.295); largest per-block recall gap 1.000 (Web Attack - Brute Force).
 
 The pilot's runtime estimate for 50 batches is about 21 hours with 2 workers, not 11 (see `results/step4_pilot.md`), because only 2 workers fit in this machine's free memory.
+
+## Full run (fixed after the pilot, before any final result was seen)
+
+**KK50 dropped.** The retrained SMOTE + KD-tree classifier (KK50) is left out of the full run, **for runtime only**. The decision was made after the pilot (tuning seed 0), before any run on seeds 100-114 existed. The frozen KD-tree classifier (KK) stays. KF200 ran only for the retraining rule, which it failed, so it is also left out. KK50's pilot results remain in `results/step4_pilot.md`.
+
+**Settings:**
+- Replay seeds 100-114, used once (`python -m bd24.eval.realdata full --confirm`).
+- The frozen settings: Step 3's method settings, and this plan's warm-ups, baselines, retraining every 50 batches and drift rule.
+- 2 workers, never 3; one fresh process per run; `OMP_NUM_THREADS=1`.
+- Results go to `BD24_DATA/step4_full`. `about.json` there records the commit and its tag, and the run refuses to continue at any other commit, so settings cannot change mid-run.
+
+**Run order:**
+1. Credit card (control and injected drift), all variants.
+2. CIC natural: N, A, C, H, S, then KF and KF50, then A10, B, D, E and KK.
+3. CIC thinned, with its injected-drift copy: the same order.
+
+Within each dataset, each variant runs on all 15 replays before the next one starts. Each dataset's replays are built just before its runs.
+
+**Resuming and failures:**
+- Every run (dataset, stream, replay seed, variant) is written to its own file as soon as it finishes: written to a `.part` file first, then renamed.
+- On restart, finished runs are skipped and `.part` leftovers are deleted and run again.
+- `progress.log` timestamps every finished run, with the time elapsed and an estimate of the time left. The estimate comes from the pilot's run times, scaled by how fast the finished runs actually went.
+- A run that fails is recorded with its error and skipped; the rest continue. Failed runs are listed in the results.
+
+**Runtime estimate (from the pilot, without KK50 and KF200):**
+- 59 runs per replay (885 in total), 2.25 CPU hours per replay, 33.7 CPU hours in total.
+- On 2 workers: about 17 hours of runs (credit card 1.6 h, CIC natural 6.2 h, CIC thinned 9.1 h), plus about an hour to build the 75 replays.
+- Dropping KK50 saves about 8.8 CPU hours.
+
+**Report** (`python -m bd24.eval.realdata report full` writes `results/step4_full.md` and `results/step4_full_*.png`):
+- Every table and plot below is computed by code committed before the run.
+- **Per stream and variant:** median [min, max] over the replays of every metric defined above, including first-appearance scores and the runtime.
+- **Paired differences** within each replay, as median [min, max] with counts above, equal to (within 1e-9) and below zero:
+  - comparisons: C-A, C-A10, C-H, C-B, C-D, C-E, C-S, A-N, C-KF50 and C-KK;
+  - metrics: prequential G-mean on every stream, post-drift G-mean on CIC natural and thinned, and G-mean lost to the drift on the two injected streams.
+- **Injected drift:**
+  - G-mean before and after, the control's G-mean after and the G-mean lost to the drift (control minus injected, same replay);
+  - recovery: status counts and positives to recover;
+  - the drift cosine of each replay.
+- **Per-block recall:** median over the replays.
+- **Plots:**
+  - prequential G-mean, one dot per replay;
+  - post-drift G-mean (CIC);
+  - paired differences;
+  - G-mean lost to the drift;
+  - throughput (log scale);
+  - a heatmap of median per-block recall.
+- No p-values. About 145-167 frauds on each side of the credit-card drift cannot reveal small effects.
+- A short written summary goes in `docs/RESULTS_STEP4.md`.

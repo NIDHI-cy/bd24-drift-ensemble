@@ -78,3 +78,4 @@ Large intermediate files go to `BD24_DATA` (default `~/bd24-data`), outside OneD
 - Test: `python -m pytest -q`; test files are independent, so they can be run in parallel
 - Compare methods on a synthetic stream: `python -m bd24.runners.local` (`--methods C H --out DIR` also writes `events.json`)
 - Final experiments: `python -m bd24.eval.final rehearse` (tuning seeds); `run --confirm` uses the final seeds, once
+- Step 4 real data: `python -m bd24.eval.realdata pilot` (seed 0); `full --confirm` (seeds 100-114, once, resumable: rerun the same command after an interruption); `report full`
