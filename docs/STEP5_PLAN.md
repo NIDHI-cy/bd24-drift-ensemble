@@ -1,4 +1,4 @@
-# Step 5 plan: Kafka + Spark Structured Streaming (proposal, not started)
+# Step 5 plan: Kafka + Spark Structured Streaming (approved 2026-12-25)
 
 **Goal:** run the frozen method as a real streaming system and measure throughput and micro-batch latency. This step makes no new accuracy claims.
 - **Correctness test:** the Spark runner must give the same predictions as the local runner (parity).
@@ -83,11 +83,57 @@ All services run in Docker Compose on the development machine (Linux containers,
 - `docs/STEP5_ANALYSIS_PLAN.md`, committed before measuring;
 - results and `docs/RESULTS_STEP5.md`.
 
-## Decisions needed before starting
+## Decisions (approved)
 
-1. **Replays for the measurements:**
-   - use tuning seed 0 plus replays 100-102 (parity against the saved final predictions is then a strong check, and no accuracy is re-reported);
-   - or keep Step 5 entirely on seed 0.
-2. **Variants:** measure C and A only (proposed), or all 9 methods.
-3. **Batch size:** keep 1,000 rows only (proposed), or add a throughput-only scaling run at 5,000 and 10,000 rows. That run would be clearly labelled, with no accuracy claims, because batch size is a method setting.
-4. **Docker memory:** about 4 GB is proposed, which may mean closing other programs during runs.
+1. **Replays:** tuning seed 0 first, then final replays 100, 101 and 102. Parity means the Spark predictions match Step 4's saved predictions row for row on all four.
+2. **Variants:** C, A and H only, for parity and for the measurements.
+3. **Batch size:** 1,000 rows for parity and all main measurements. In addition, throughput-only runs at 5,000 and 10,000 rows per batch, for C only. They are labelled as throughput-only everywhere, and no accuracy claim is made from them: batch size is a method setting, frozen at 1,000.
+4. **Memory:** Docker is limited to 4 GB through the WSL 2 limit in `C:\Users\honey\.wslconfig` (`[wsl2] memory=4GB`). It applies to every WSL 2 distro and takes effect at the next WSL start. Docker reports 4.1 GB total.
+
+## Where the learning runs
+
+- **The ensemble runs on the Spark driver.** Spark provides ingestion from Kafka and micro-batching, not parallel learning.
+  - Every micro-batch is collected to the driver (1,000 rows) and handed to the unchanged `bd24.core` pipeline in one Python process.
+  - Spark's cores are used only for reading and decoding.
+- **Scaling:** `local[1]`, `local[2]` and `local[4]` are reported as they come out, even if they are flat. Flat results are the expected outcome of this design, not a failure.
+- **Parallel scoring** with `mapInPandas` (the second mode above) is an optional extra in step (e), measured only for throughput. Parity applies to the driver mode.
+
+## Model state and restarts
+
+- **After every micro-batch, the driver saves its state:** the pipeline (members, detectors, weights, buffers), the next expected row and any rows held over. It is written to a temporary file and then renamed, so it is never half written.
+  - Predictions and per-batch timings are appended to their own files before the state is saved, and the state records how long they were.
+  - On restart, both files are cut back to the lengths the state records.
+- **Spark's checkpoint** keeps the Kafka offsets. On restart the query continues from the last committed offset.
+  - Rows the state shows as already processed are skipped, so a batch delivered again after a failure is not learned twice.
+  - A gap (rows missing) stops the run with an error.
+- **Micro-batches are aligned to Step 4 batches** by row number, not by trust in Spark's batch boundaries.
+  - Rows are processed in exact 1,000-row blocks starting at row 0; a partial block waits in the state for the next micro-batch.
+  - In a normal run every micro-batch is exactly one block. Micro-batches of any other size are counted and reported.
+- **Restart test (step c):**
+  1. The job is stopped hard (the process exits) after a set number of micro-batches.
+  2. It is started again with the same checkpoint and state.
+  3. The resumed run's predictions must be identical, row for row, to an uninterrupted run's.
+- This replaces the architecture's earlier rule ("restart from the beginning; do not resume").
+
+## Pinned versions
+
+| Component | Version |
+|---|---|
+| Docker engine (Docker Desktop, WSL 2) | 29.9.3 |
+| Kafka | `apache/kafka:3.9.2` (KRaft, one broker) |
+| Spark | `apache/spark:3.5.10-scala2.12-java17-python3-ubuntu` (Ubuntu 22.04, Java 17) |
+| Spark Kafka connector | `spark-sql-kafka-0-10_2.12` 3.5.10, `kafka-clients` 3.4.1, `commons-pool2` 2.11.1 |
+| Python (in the image) | 3.10.12 |
+| Python packages (as in Steps 1-4) | numpy 2.2.6, scipy 1.15.3, scikit-learn 1.7.2, river 0.22.0, pandas 2.3.3, pyarrow 23.0.1 |
+| Producer client | confluent-kafka 2.16.2 |
+
+Step 4 ran on Windows with Python 3.10.0; the image runs Linux with Python 3.10.12 and the same package versions. If parity fails because of platform floating-point differences, the run stops and the difference is reported, without loosening the test.
+
+## Build order
+
+Commit after each step.
+1. **(a)** Docker setup and producer.
+2. **(b)** Spark job, with parity on seed 0 for C. **Stop and report the parity result.**
+3. **(c)** Restart test.
+4. **(d)** Remaining parity runs: C, A and H on seeds 0 and 100-102.
+5. **(e)** Throughput and latency runs.

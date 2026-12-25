@@ -19,7 +19,7 @@
 - **Main batch baseline: KF50.** The base paper's KD-tree SMOTE with a random forest, retrained every 50 batches on the latest warm-up-sized window of labelled rows. The forest is scikit-learn set to Spark ML's defaults, not Spark ML itself.
 - **Frozen references only:** KF (the same model trained once on the warm-up) and KK (KD-tree SMOTE with the paper's KD-tree classifier, trained once; our combination). Neither is a serious competitor.
   - **KF scores 0.000 on CIC-IDS2017.** Its warm-up ends with the last FTP-Patator batch, so the only attacks it has seen are FTP-Patator. It predicts almost every later flow as benign: no positive predictions in 12 of 15 natural replays and in all thinned replays.
-  - **KK's CIC alerts are artifacts of its approximate search** (see "KD-tree classifier check" below).
+  - **KK's CIC results are artifacts** of tied split values and its one-leaf search, not nearest-neighbour classification (see "KD-tree classifier check" below). KK is kept unchanged and was not rerun.
 
 ## Metrics and which direction is better
 
@@ -86,7 +86,11 @@ The gap is small on credit card, where one concept holds throughout, and large w
 - **On credit card**, C raises about 11 false alerts for every fraud it catches. KF50 raises about one false alert per three frauds caught, but misses more frauds.
 - **On CIC natural**, C has about 4× KF50's false positives. Both are rare relative to the 450,000 attacks.
 - **On CIC thinned**, KF50 misses so many attacks that C's precision is higher, at a similar FPR.
-- **Within our methods, precision follows the oversampling, not the drift handling.** N, which does no oversampling, has precision 0.93 on credit card. All oversampling variants are at 0.08-0.12, and A10 (fewer old rows kept) is the highest of them.
+- **Oversampling to 1:1 causes the low precision on credit card.**
+  - Every oversampling variant duplicates fraud rows in each training batch until the two classes are equal (`oversample_ratio = 1.0`).
+  - On data with 0.17% fraud, this moves the decision boundary far towards fraud: precision is 0.08-0.12 with oversampling and 0.93 without it (N), with no drift handling involved.
+  - A10, which keeps fewer old rows, is the highest of the oversampling variants.
+  - **Future work, not tested here:** a lower oversampling ratio (for example 1:5 or 1:10 instead of 1:1), and tuning the decision threshold. Either would have to be fixed on tuning data before any test.
 
 **4. Reacting to drift does not help on this real data, unlike on synthetic data.** Step 3 found C better than A at 0.2% minority. Here:
 - **Credit card:** C minus A is -0.001 [-0.017, +0.007], with C higher in 5 of 15 replays. Practically equal.
@@ -137,13 +141,19 @@ The gap is small on credit card, where one concept holds throughout, and large w
 
 **What it means:**
 - Exact 5-NN, like the frozen forest, calls every flow benign, because the only attacks in the training data are FTP-Patator and their synthetic copies.
-- KK's alerts come from its approximate search: a query is compared only with the at most 100 rows in one leaf.
-- **A diagnostic (not part of the results)** points to tied values:
-  - A query equals the split median on about 3 of its 19 splits, and ties always go right.
-  - The oversampler puts the synthetic attacks after the original rows, so the right side of a tie holds mostly attacks. The benign flows KK flags land in leaves that are 99% attack rows.
-  - With the same tree rebuilt on the same rows in random order, KK's FPR falls to 0.061, its recall to 0.058, and its agreement with exact 5-NN rises to 94%.
+- **KK's CIC results are artifacts of two features of its approximate search**, not nearest-neighbour classification:
+  1. **Tied split values:**
+     - A query whose value equals a node's median always goes right; this happens on about 3 of the 19 splits on a query's path.
+     - The oversampler puts the synthetic attacks after the original rows, and the tree splits stably by row position, so the right side of a tie holds mostly synthetic attacks.
+     - The benign flows KK flags land in leaves that are 99% attack rows; benign flows it does not flag land in leaves that are 7% attack.
+  2. **One-leaf search:** a query is compared only with the at most 100 rows of the leaf it reaches, chosen using 19 of the 79 features. It is never compared with nearer rows in other leaves.
+- These artifacts explain KK's false-positive rate of 0.11-0.12 and its apparently perfect recall on some attack types (Botnet, DDoS, Heartbleed).
+- **Decision:** KK is kept unchanged and was not rerun, as a frozen reference only. Its numbers stay in the tables but are not interpreted.
 
-**KK's CIC results**, including its perfect recall on some attack types, therefore say nothing about nearest-neighbour classification. Agreement is below the 90% threshold, so nothing has been changed pending a decision.
+**Diagnostic (not a result; one replay, one sample, not rerun on the final seeds):**
+- The same tree was rebuilt on the same training rows in random order, which removes the tie effect but keeps the one-leaf search.
+- On the same 20,000 rows it agrees with exact 5-NN on 94%, with FPR 0.061 and attack recall 0.058.
+- So about half of KK's disagreement comes from tied split values and the rest from the one-leaf search.
 
 ## Runtime
 
@@ -166,6 +176,6 @@ Median per replay, on one machine (12 logical cores, one thread per run, 2 runs 
 ## What this means for the report
 
 - **The claim that holds:** an online ensemble with simple random oversampling beats the base paper's retrained batch approach on G-mean and recall wherever new attack types arrive, at a small fraction of the retraining cost.
-- **The cost:** more false alerts and lower precision than the batch baseline on credit card and CIC natural.
+- **The cost:** more false alerts and lower precision than the batch baseline on credit card and CIC natural. On credit card this comes from oversampling to 1:1; a lower ratio and threshold tuning are future work.
 - **What did not carry over from synthetic data:** the gain from drift-triggered replacement. On real data it is neutral (credit card, CIC thinned) or harmful (CIC natural, where attacks are frequent and bursty and the detectors fire constantly).
 - **Recall-weighted voting** adds nothing on either kind of data.
