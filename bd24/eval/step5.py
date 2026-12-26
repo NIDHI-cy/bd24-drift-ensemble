@@ -194,12 +194,32 @@ def parity_runs() -> None:
             delete_topic(stream, seed)
 
 
+MAX_GAP_S = 60  # a longer pause between micro-batches means the machine slept or stalled: the timings are void
+
+
+def largest_gap(name) -> float:
+    """Longest pause between the end of one micro-batch and the start of the next, in seconds."""
+    path = RUNS / name / "timings.jsonl"
+    if not path.exists():
+        return 0.0
+    t = [json.loads(line) for line in open(path)]
+    starts = [x.get("received_at", x.get("at")) for x in t]
+    ends = [x.get("written_at", x.get("at")) for x in t]
+    return max((s - e for s, e in zip(starts[1:], ends) if s is not None and e is not None), default=0.0)
+
+
 def finished(name) -> bool:
     path = RUNS / name / "result.json"
     if not path.exists():
         return False
     result = json.loads(path.read_text())
-    return "environment" in result and ("parity" not in result or parity_ok(result))
+    if "parity" in result and not parity_ok(result):
+        return False
+    if (gap := largest_gap(name)) > MAX_GAP_S:
+        log(f"{name}: a {gap:,.0f} s pause between micro-batches (machine asleep?): timings void, run again")
+        path.unlink()
+        return False
+    return "environment" in result
 
 
 # ---------------------------------------------------------------- (e) measurements
@@ -454,6 +474,8 @@ def main() -> None:
         report()
     else:
         record_environment()
+        # ask Windows not to sleep while this process runs (ES_CONTINUOUS | ES_SYSTEM_REQUIRED); released when it ends
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | 0x00000001)
         dict(restart=restart_test, parity=parity_runs, measure=measure)[args.stage]()
 
 
