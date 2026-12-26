@@ -70,3 +70,51 @@ def test_a_lower_oversampling_ratio_flags_fewer_records():
     full = run(X, y, config("A"), batch_size=BLOCK, warmup_batches=5).predictions
     low = run(X, y, config("A", oversample_ratio=0.05), batch_size=BLOCK, warmup_batches=5).predictions
     assert (low[5 * BLOCK :] == 1).sum() < (full[5 * BLOCK :] == 1).sum()
+
+
+# ---------------------------------------------------------------- follow-up F2: label delay
+
+
+def test_no_label_is_used_before_delay_more_rows_were_predicted(monkeypatch):
+    X, y, _ = drifting(n=14_000)
+    delay = 3_000
+    p = Pipeline(config("C", label_delay=delay))
+    for start in range(0, 5 * BLOCK, BLOCK):
+        p.warm_up(X[start : start + BLOCK], y[start : start + BLOCK])
+    learned = []
+    original = Pipeline._learn
+
+    def spy(self, X_, y_, *args, **kw):
+        learned.append((self.next_row + len(y_), self._predicted_end))  # (end of the learned rows, rows predicted)
+        return original(self, X_, y_, *args, **kw)
+
+    monkeypatch.setattr(Pipeline, "_learn", spy)
+    for start in range(5 * BLOCK, len(y), BLOCK):
+        p.process(X[start : start + BLOCK], y[start : start + BLOCK])
+    assert learned and all(end + delay <= predicted for end, predicted in learned)
+    assert len(learned) == (len(y) - 5 * BLOCK - delay) // BLOCK  # the last `delay` rows are never learned
+
+
+def test_a_delay_longer_than_the_stream_freezes_the_model_after_the_warmup():
+    X, y, _ = drifting(n=10_000)
+    frozen = Pipeline(config("A"))
+    for start in range(0, 5 * BLOCK, BLOCK):
+        frozen.warm_up(X[start : start + BLOCK], y[start : start + BLOCK])
+    expected = frozen.predict(X[5 * BLOCK :])
+    delayed = run(X, y, config("A", label_delay=len(y)), batch_size=BLOCK, warmup_batches=5)
+    assert np.array_equal(delayed.predictions[5 * BLOCK :], expected)
+
+
+def test_kf50_retrains_only_on_labelled_rows_and_is_unchanged_without_delay():
+    from bd24.baselines.batch import run_batch
+    from bd24.baselines.kdtree import KDTreeBaseline
+
+    X, y, _ = drifting(n=12_000)
+    make = lambda: KDTreeBaseline("forest", seed=0)  # noqa: E731
+    plain = run_batch(X, y, make, 4 * BLOCK, BLOCK, retrain_every=2)
+    zero = run_batch(X, y, make, 4 * BLOCK, BLOCK, retrain_every=2, label_delay=0)
+    assert np.array_equal(plain.predictions, zero.predictions) and plain.trainings == zero.trainings
+    delayed = run_batch(X, y, make, 4 * BLOCK, BLOCK, retrain_every=2, label_delay=3 * BLOCK)
+    starts = range(4 * BLOCK, len(y), BLOCK)
+    retrain_starts = [s for i, s in enumerate(starts) if i and i % 2 == 0]
+    assert [end for _, end in delayed.trainings[1:]] == [max(4 * BLOCK, s - 3 * BLOCK) for s in retrain_starts]

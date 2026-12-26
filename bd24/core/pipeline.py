@@ -61,6 +61,10 @@ class Config:
     # threshold_from_block on scored before it is trained on). None = weighted vote.
     decision_threshold: str | None = None
     threshold_from_block: int = 10
+    # Follow-up F2 only: rows between predicting a row and receiving its label. The
+    # method (detectors, weights, replacement, training, its own G-mean) uses a
+    # batch's labels only once label_delay more rows have been predicted.
+    label_delay: int = 0
 
     def __post_init__(self):
         if self.voting not in VOTING:
@@ -92,6 +96,8 @@ class Config:
             raise ValueError("max_lookback must be None or at least 1")
         if self.decision_threshold not in (None, "warmup_f1"):
             raise ValueError("decision_threshold must be None or 'warmup_f1'")
+        if self.label_delay < 0:
+            raise ValueError("label_delay must be at least 0")
         if self.decision_threshold and self.n_classes != 2:
             raise ValueError("a decision threshold needs two classes")
 
@@ -192,6 +198,11 @@ class Pipeline:
         self._comparison = None
         self._gmeans = deque(maxlen=1000)  # (last row, G-mean) of recent batches
         self.threshold = None  # follow-up F1: set when the warm-up ends
+        # follow-up F2: predicted batches waiting for their labels, and the metric the
+        # method itself may see (only labels that have arrived)
+        self._pending = deque()
+        self._predicted_end = None  # first row not yet predicted
+        self._known_metrics = PrequentialMetrics(config.n_classes, config.metric_fading)
         self._warm_scores = []  # (scores, labels) of warm-up blocks, for the threshold
 
     def _new_member(self, member_id: int, recent_rows: int | None, rate: float) -> Member:
@@ -221,10 +232,36 @@ class Pipeline:
         votes = self.predict_members(X)
         predictions = self._decide(votes, X)
         t_predict = perf_counter()
-        gmean = self.metrics.update(y, predictions)
+        gmean = self.metrics.update(y, predictions)  # the evaluation: always against the true labels at once
         agreement = pairwise_agreement(votes)
         t_score = perf_counter()
 
+        delay = self.config.label_delay
+        if delay == 0:
+            first = self.next_row
+            learned = self._absorb(X, y, votes, predictions, agreement, self.metrics)
+        else:  # follow-up F2: learn from a batch only once `delay` more rows have been predicted
+            if self._predicted_end is None:
+                self._predicted_end = self.next_row
+            first = self._predicted_end
+            self._predicted_end += len(y)
+            self._pending.append((X, y, votes, predictions, agreement))
+            learned = dict.fromkeys(("detect", "weights", "replace", "train"), 0.0)
+            while self._pending and self.next_row + len(self._pending[0][1]) + delay <= self._predicted_end:
+                for k, v in self._absorb(*self._pending.popleft(), self._known_metrics).items():
+                    learned[k] += v
+        ended = perf_counter()
+        seconds = ended - started - self._diagnosis_seconds
+        # stage times, for the Step 5 latency breakdown only (timing, never behaviour)
+        stages = dict(predict=t_predict - started, score=t_score - t_predict, **learned)
+        self.batches.append(dict(row=int(first), agreement=agreement, seconds=seconds, stages=stages))
+        return BatchResult(predictions, gmean, self.metrics.recalls, agreement)
+
+    def _absorb(self, X, y, votes, predictions, agreement, metrics) -> dict:
+        """Detect, update weights, replace, train: everything that needs the labels."""
+        started = perf_counter()
+        if metrics is not self.metrics:  # follow-up F2: the G-mean the method may see
+            metrics.update(y, predictions)
         rows = np.arange(self.next_row, self.next_row + len(y))
         alarms = self.trigger.update(rows, y, predictions) if self.trigger else []
         if self.ratio_detector:
@@ -240,15 +277,10 @@ class Pipeline:
                     self._comparison = None
         t_learn = perf_counter()
         self._learn(X, y, alarms, agreement)
-        self._gmeans.append((int(rows[-1]), self.metrics.gmean))
+        self._gmeans.append((int(rows[-1]), metrics.gmean))
         ended = perf_counter()
-        seconds = ended - started - self._diagnosis_seconds
-        # stage times, for the Step 5 latency breakdown only (timing, never behaviour)
-        stages = dict(predict=t_predict - started, score=t_score - t_predict, detect=t_detect - t_score,
-                      weights=t_weights - t_detect, replace=self._replace_seconds,
-                      train=ended - t_learn - self._replace_seconds)  # fmt: skip
-        self.batches.append(dict(row=int(rows[0]), agreement=agreement, seconds=seconds, stages=stages))
-        return BatchResult(predictions, gmean, self.metrics.recalls, agreement)
+        return dict(detect=t_detect - started, weights=t_weights - t_detect, replace=self._replace_seconds,
+                    train=ended - t_learn - self._replace_seconds)  # fmt: skip
 
     @contextmanager
     def _diagnosis(self):

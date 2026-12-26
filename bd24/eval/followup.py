@@ -4,6 +4,9 @@
     python -m bd24.eval.followup f1-tune     # A and C x 5 settings x seeds 0-7, then the selection rule
     python -m bd24.eval.followup f1-final    # the chosen setting once on seeds 100-114
     python -m bd24.eval.followup f1-report
+    python -m bd24.eval.followup f2-check     # k = 0 identity on seed 100 (a few minutes)
+    python -m bd24.eval.followup f2-run       # label delays, seeds 100-114 (about 3 hours)
+    python -m bd24.eval.followup f2-report
 
 Outputs: BD24_DATA/followup/ and results/followup_*. Runs are resumable: a run
 whose record exists is skipped.
@@ -22,6 +25,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from bd24.baselines.batch import run_batch
+from bd24.baselines.kdtree import KDTreeBaseline
 from bd24.core.pipeline import Config
 from bd24.eval.experiment import DATA, settings_for
 from bd24.eval.realdata import BATCH, FULL_SEEDS, build_stream, load_meta, peak_memory_gb, save_atomic, score_run
@@ -274,11 +279,165 @@ def f1_figure() -> None:
     print("written results/followup_f1_pr.png")
 
 
+# ---------------------------------------------------------------- F2
+
+
+F2_DELAYS = (0, 10_000, 50_000)
+F2_STREAMS = ("credit_control", "cic_thinned")
+F2_COST = {"KF50": 3, "C": 2, "A": 1}  # longest first, so the two workers finish together
+
+
+def f2_path(stream, variant, setting, k, seed) -> Path:
+    return FOLLOWUP / "runs" / "f2" / f"{stream}_{variant}_{setting}_k{k}_{seed}.pkl"
+
+
+def run_f2(task) -> str:
+    """One variant at one label delay on one Step 4 replay; same record as Step 4."""
+    stream, variant, setting, k, seed = task
+    out = f2_path(*task)
+    if out.exists():
+        return f"{out.name}: exists"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    meta = load_meta(STEP4_FULL, stream, seed)
+    X = np.asarray(np.load(STEP4_FULL / "streams" / f"{stream}_{seed}_X.npy", mmap_mode="r"))
+    y, warm = meta["y"].astype(np.int64), meta["warmup"]
+    record = dict(stream=stream, variant=f"{variant}/{setting}/k{k}", method=variant, setting=setting, delay=k, seed=seed, error=None)
+    try:
+        start = time.perf_counter()
+        if variant == "KF50":
+            result = run_batch(X, y, lambda: KDTreeBaseline("forest", seed=seed), warm, BATCH, retrain_every=50, label_delay=k)
+            total = time.perf_counter() - start
+            record |= dict(predictions=result.predictions.astype(np.int8), alarms=[], replacements=[], trainings=result.trainings,
+                           initial_seconds=float(result.fit_seconds[0]), retrain_seconds=float(sum(result.fit_seconds[1:])),
+                           batch_seconds=result.predict_seconds.copy())  # fmt: skip
+        else:
+            settings = settings_for(variant, 0.002) | F1_SETTINGS[setting] | dict(label_delay=k)
+            result = run(X, y, Config(seed=seed, **settings), batch_size=BATCH, warmup_batches=warm // BATCH)
+            total = time.perf_counter() - start
+            seconds = np.asarray(result.seconds, dtype=float)
+            record |= dict(predictions=result.predictions.astype(np.int8),
+                           alarms=[e["row"] for e in result.events if e["type"] == "alarm"],
+                           replacements=[e["row"] for e in result.events if e["type"] == "replacement"],
+                           batch_seconds=seconds, initial_seconds=total - float(seconds.sum()), retrain_seconds=0.0)  # fmt: skip
+        record["total_seconds"] = total
+    except Exception:  # recorded and reported, never hidden
+        record["error"] = traceback.format_exc()
+    record |= dict(machine=platform.processor(), peak_memory_gb=peak_memory_gb())
+    save_atomic(out, lambda f: pickle.dump(record, f))
+    status = "ERROR" if record["error"] else f"{record['total_seconds']:.0f}s"
+    return f"{out.name}: {status}"
+
+
+def f2_tasks(seeds=FULL_SEEDS) -> list:
+    tasks = [(s, v, "R1", k, seed) for seed in seeds for s in F2_STREAMS for v in ("A", "C") for k in F2_DELAYS]
+    tasks += [(s, "KF50", "R1", k, seed) for seed in seeds for s in F2_STREAMS for k in F2_DELAYS if k or seed == 100]
+    tasks += [("credit_control", "C", "R20", k, seed) for seed in seeds for k in F2_DELAYS]
+    return sorted(tasks, key=lambda t: (t[0] != "cic_thinned", -F2_COST[t[1]]))
+
+
+def run_f2_tasks(tasks) -> None:
+    todo = [t for t in tasks if not f2_path(*t).exists()]
+    print(f"{len(tasks)} runs, {len(todo)} to do", flush=True)
+    os.environ["OMP_NUM_THREADS"] = "1"
+    started = time.time()
+    with ProcessPoolExecutor(WORKERS) as pool:
+        for i, message in enumerate(pool.map(run_f2, todo), 1):
+            print(f"{time.strftime('%H:%M:%S')} [{i}/{len(todo)}, {time.time() - started:.0f} s] {message}", flush=True)
+
+
+def f2_reference(stream, variant, setting, seed) -> dict:
+    """The run that k = 0 must reproduce: Step 4 (1:1) or the F1 final run (1:20)."""
+    path = (STEP4_FULL / "runs" / f"{stream}_{variant}_{seed}.pkl" if setting == "R1"
+            else record_path("f1_final", stream, variant, setting, seed))  # fmt: skip
+    with open(path, "rb") as f:
+        return pickle.load(f)
+
+
+def f2_verify(tasks) -> None:
+    """Every k = 0 run must equal its reference on every row; a difference stops the work."""
+    checked = 0
+    for stream, variant, setting, k, seed in tasks:
+        if k or not f2_path(stream, variant, setting, k, seed).exists():
+            continue
+        with open(f2_path(stream, variant, setting, k, seed), "rb") as f:
+            mine = pickle.load(f)
+        if mine["error"]:
+            raise SystemExit(f"run failed: {stream} {variant} {setting} k=0 {seed}:\n{mine['error']}")
+        ref = f2_reference(stream, variant, setting, seed)
+        same = np.array_equal(mine["predictions"], ref["predictions"])
+        same &= list(mine["alarms"]) == list(ref["alarms"]) and list(mine["replacements"]) == list(ref["replacements"])
+        if not same:
+            raise SystemExit(f"CHECK FAILED: {stream} {variant} {setting} k=0 seed {seed} differs from its reference")
+        checked += 1
+    print(f"k = 0 identical to the reference on every row: {checked} runs", flush=True)
+
+
+def f2_check() -> None:
+    tasks = [t for t in f2_tasks((100,)) if t[3] == 0 and (t[0] == "credit_control" or t[1] != "KF50")]
+    run_f2_tasks(tasks)
+    f2_verify(tasks)
+
+
+def f2_run() -> None:
+    tasks = f2_tasks()
+    run_f2_tasks(tasks)
+    f2_verify(tasks)
+    errors = [t for t in tasks if pickle.load(open(f2_path(*t), "rb"))["error"]]
+    if errors:
+        raise SystemExit(f"{len(errors)} runs failed, first: {errors[0]}")
+    print("F2 runs complete", flush=True)
+
+
+def f2_report() -> None:
+    rows = []
+    for stream, variant, setting, k, seed in f2_tasks() + [(s, "KF50", "R1", 0, seed) for s in F2_STREAMS for seed in FULL_SEEDS if seed != 100]:
+        path = f2_path(stream, variant, setting, k, seed)
+        record = pickle.load(open(path, "rb")) if path.exists() else f2_reference(stream, variant, setting, seed) | dict(variant="KF50")
+        if record.get("error"):
+            raise SystemExit(f"run failed: {path.name}")
+        row = score_run(load_meta(STEP4_FULL, stream, seed), record)
+        rows.append(row | dict(method=variant, setting=setting, delay=k, seed=seed))
+    df = pd.DataFrame(rows).drop_duplicates(["stream", "method", "setting", "delay", "seed"])
+    df.to_csv("results/followup_f2_runs.csv", index=False)
+    label = {("A", "R1"): "A", ("C", "R1"): "C", ("C", "R20"): "C at 1:20", ("KF50", "R1"): "KF50"}
+    out = ["# Follow-up F2: delayed labels", "",
+           "**Follow-up experiment**, separate from the Step 3-5 results, which are unchanged. Plan: `docs/FOLLOWUP_PLAN.md`.", "",
+           "A row's label reaches the method only k rows after the row was predicted (detectors, weights, replacement, training; "
+           "KF50 retrains only on labelled rows). Every prediction is still scored against its true label. Seeds 100-114; "
+           "median [min, max] over 15 replays. k = 0 runs were checked identical to Step 4 (and C at 1:20 to the F1 final runs) "
+           "on every row; KF50 at k = 0 is Step 4's run (rerun and checked identical on seed 100).", ""]  # fmt: skip
+    for stream in F2_STREAMS:
+        out += [f"## {stream}", "", "| Method | k (rows) | G-mean | Recall | Precision | False alerts per positive caught |", "|---|---|---|---|---|---|"]
+        part = df[df.stream == stream]
+        for (m, s), name in label.items():
+            for k in F2_DELAYS:
+                r = part[(part.method == m) & (part.setting == s) & (part.delay == k)]
+                if len(r):
+                    out.append(f"| {name} | {k:,} | {spread(r.prequential_gmean)} | {spread(r.positive_recall)} | {spread(r.precision)} | {spread(r.fp_per_tp, 1)} |")
+        out += ["", "Paired differences against k = 0 (median [min, max]; replays higher / lower):", "",
+                "| Method | k | G-mean | Recall | Precision |", "|---|---|---|---|---|"]  # fmt: skip
+        for (m, s), name in label.items():
+            base = part[(part.method == m) & (part.setting == s) & (part.delay == 0)].set_index("seed")
+            for k in F2_DELAYS[1:]:
+                r = part[(part.method == m) & (part.setting == s) & (part.delay == k)].set_index("seed")
+                if not len(r):
+                    continue
+                cells = []
+                for metric in ("prequential_gmean", "positive_recall", "precision"):
+                    d = (r[metric] - base[metric]).dropna()
+                    cells.append(f"{spread(d)} ({int((d > 1e-9).sum())} / {int((d < -1e-9).sum())})")
+                out.append(f"| {name} | {k:,} | " + " | ".join(cells) + " |")
+        out.append("")
+    Path("results/followup_f2.md").write_text("\n".join(out) + "\n", encoding="utf-8")
+    print("written results/followup_f2.md")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Follow-up experiments")
-    parser.add_argument("stage", choices=["f1-build", "f1-tune", "f1-final", "f1-report", "f1-figure"])
+    parser.add_argument("stage", choices=["f1-build", "f1-tune", "f1-final", "f1-report", "f1-figure", "f2-check", "f2-run", "f2-report"])
     args = parser.parse_args()
-    {"f1-build": f1_build, "f1-tune": f1_tune, "f1-final": f1_final, "f1-report": f1_report, "f1-figure": f1_figure}[args.stage]()
+    {"f1-build": f1_build, "f1-tune": f1_tune, "f1-final": f1_final, "f1-report": f1_report, "f1-figure": f1_figure,
+     "f2-check": f2_check, "f2-run": f2_run, "f2-report": f2_report}[args.stage]()
 
 
 if __name__ == "__main__":

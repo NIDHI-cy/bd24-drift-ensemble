@@ -22,10 +22,13 @@ class BatchResult:
 
 
 def run_batch(X, y, make_model, warmup_rows: int, batch_size: int = 1000,
-              retrain_every: int | None = None, window: int | None = None) -> BatchResult:  # fmt: skip
+              retrain_every: int | None = None, window: int | None = None,
+              label_delay: int = 0) -> BatchResult:  # fmt: skip
     """`make_model()` gives an unfitted model. Without `retrain_every` the model is
     trained once on the warm-up (frozen); otherwise it is rebuilt every
-    `retrain_every` scored batches on the latest `window` rows (default: warm-up size)."""
+    `retrain_every` scored batches on the latest `window` rows (default: warm-up size).
+    `label_delay` (follow-up F2): a row's label is known only `label_delay` rows after
+    it is predicted, so a retraining window ends that many rows before the batch."""
     n = len(y)
     if warmup_rows % batch_size or not 0 < warmup_rows < n:
         raise ValueError("warm-up must be a whole number of batches inside the stream")
@@ -43,8 +46,9 @@ def run_batch(X, y, make_model, warmup_rows: int, batch_size: int = 1000,
 
     model = train(warmup_rows, start=0)  # the whole warm-up, frozen or not
     for i, start in enumerate(range(warmup_rows, n, batch_size)):
-        if retrain_every and i and i % retrain_every == 0 and len(np.unique(y[max(0, start - window) : start])) == 2:
-            model = train(start)  # rows before `start` are labelled
+        known = max(warmup_rows, start - label_delay)  # warm-up labels are labelled history
+        if retrain_every and i and i % retrain_every == 0 and len(np.unique(y[max(0, known - window) : known])) == 2:
+            model = train(known)  # rows before `known` are labelled
         stop = min(start + batch_size, n)
         t = time.perf_counter()
         predictions[start:stop] = model.predict(X[start:stop])
