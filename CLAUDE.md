@@ -68,7 +68,7 @@ Main finding: at 0.2% minority, reacting to drift helps (C beats A), but the gai
 
 Step 4 (real data, branch `step-4-real-data`) is done: the full run on seeds 100-114 was made once at tag `step-4-full-plan`; results are in `docs/RESULTS_STEP4.md`. Do not rerun it or change settings because of it. Main finding: oversampling and online updating beat the batch KD-tree baselines clearly; drift-triggered replacement is neutral on credit card and thinned CIC-IDS2017 and harmful on natural CIC-IDS2017 (24% attacks, constant alarms); recall voting adds nothing.
 
-Step 5 (Kafka + Spark Structured Streaming, branch `step-4-real-data`) is done; results are in `docs/RESULTS_STEP5.md`. Main finding: the Spark runner matches Step 4 row for row (115 of 115 runs) and resumes after hard kills with identical predictions; the ensemble runs on the driver, throughput is about 3,200-5,100 rows/s at 1,000-row micro-batches, bounded mainly by Spark's per-micro-batch overhead, and more cores do not help.
+Step 5 (Kafka + Spark Structured Streaming, branch `step-4-real-data`) is done; results are in `docs/RESULTS_STEP5.md`. Main finding: the Spark runner matches Step 4 row for row (115 of 115 runs) and resumes after hard kills with identical predictions; the ensemble runs on the driver, throughput is about 3,200-5,100 rows/s at 1,000-row micro-batches, bounded mainly by Spark's per-micro-batch overhead, and more cores do not help. Limitations and future work, with their evidence files: `docs/LIMITATIONS.md`.
 
 Seeds 0-7 are for tuning and 20-27 for validation. Report final results on seeds 100 and up only.
 
