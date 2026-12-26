@@ -26,6 +26,8 @@ Step 5 makes no accuracy claims. It checks that the streaming system gives the s
 
 ## End-to-end latency (C, replay 100, producer at a fixed rate, `local[1]`)
 
+**Summary:** the pipeline keeps up live at about 2,500 rows/s with a median end-to-end latency of 300-400 ms, and falls behind at about 3,300 rows/s.
+
 | Stream | Producer rate | Median | p95 | First-half / second-half median | Keeps up? |
 |---|---|---|---|---|---|
 | credit_control | 2,455 rows/s (50%) | 382 ms | 910 ms | 439 / 354 ms | yes |
@@ -33,9 +35,9 @@ Step 5 makes no accuracy claims. It checks that the streaming system gives the s
 | cic_thinned | 2,618 rows/s (50%) | 394 ms | 1.2 s | 357 / 463 ms | yes |
 | cic_thinned | 4,189 rows/s (80%) | 47.8 s | 81.3 s | 33.4 / 69.6 s | no: 3,305 rows/s processed |
 | cic_natural | 1,406 rows/s (50%) | 303 ms | 550 ms | 320 / 288 ms | yes |
-| cic_natural | 2,249 rows/s (80%) | 259 ms | 455 ms | 256 / 266 ms | yes |
+| cic_natural | 2,249 rows/s (below a true 80%) | 259 ms | 455 ms | 256 / 266 ms | not evidence: the rate was below a true 80% (see below) |
 
-Latency is measured from the Kafka timestamp of the newest row of a 1,000-row block to the moment its predictions are made. Rates are percentages of the C `local[1]` throughput measured on replay 100. At 50% every stream keeps up with sub-second medians. At 80% the credit card and CIC thinned runs fall behind: with the producer sending at the same time on the same machine, the job processed about 3,300 rows/s, below the 4,900-5,200 rows/s measured from a pre-filled topic, so latency grows through the run. The CIC natural 80% run kept up, but its rate came from a maximum (2,811 rows/s) measured in a run flagged for memory pressure, so it is lower than 80% of the true maximum. About 3,000 rows/s is the rate these runs show the system can sustain live on this machine.
+Latency is measured from the Kafka timestamp of the newest row of a 1,000-row block to the moment its predictions are made. Rates are percentages of the C `local[1]` throughput measured on replay 100. At 50% every stream keeps up with sub-second medians. At 80% the credit card and CIC thinned runs fall behind: with the producer sending at the same time on the same machine, the job processed about 3,300 rows/s, below the 4,900-5,200 rows/s measured from a pre-filled topic, so latency grows through the run. The CIC natural "80%" rate was below a true 80%: it came from a maximum (2,811 rows/s) measured in a run flagged for memory pressure, while the unflagged CIC natural runs reached about 3,200 rows/s. That it kept up is therefore not evidence of keeping up at 80%.
 
 ## Flagged runs (kept, marked † in the tables)
 
