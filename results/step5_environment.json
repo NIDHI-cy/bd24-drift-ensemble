@@ -1,0 +1,20 @@
+{
+  "host": {
+    "os": "Windows-10-10.0.26300-SP0",
+    "cpu": "13th Gen Intel(R) Core(TM) i7-1355U",
+    "logical_cpus": 12,
+    "ram_bytes": 16849256448,
+    "ram_free_bytes_at_record": 2640269312
+  },
+  "docker": {
+    "server_version": "29.9.3",
+    "operating_system": "Docker Desktop",
+    "kernel": "6.18.58.1-microsoft-standard-WSL2",
+    "ncpu": 12,
+    "mem_total_bytes": 4107022336
+  },
+  "wslconfig": "# Limits for all WSL 2 distros, including Docker Desktop's (BD-24 Step 5).\n# Takes effect the next time WSL starts (after `wsl --shutdown` if it is running).\n[wsl2]\nmemory=4GB\n",
+  "commit": "892e1ad",
+  "uncommitted_changes": false,
+  "recorded": "2026-12-26 18:03:21"
+}

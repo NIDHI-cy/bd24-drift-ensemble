@@ -362,6 +362,7 @@ def report() -> None:
                                collect_ms_median=r["collect_ms_median"], decode_ms_median=r["decode_ms_median"])
                           for r in results if r.get("read_only")])  # fmt: skip
     if len(measured):  # none before step (e)
+        measured, reads = add_flags(measured, "throughput_rows_s"), add_flags(reads, "rows_s")
         measured.to_csv("results/step5_measurements.csv", index=False)
         reads.to_csv("results/step5_read_only.csv", index=False)
         Path("results/step5_measurements.md").write_text(measurement_tables(measured, reads), encoding="utf-8")
@@ -385,6 +386,40 @@ def report() -> None:
         Path("results/step5_restart.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+# Memory pressure: Claude Code stopped the stage three times for low memory (Windows logged no
+# resource-exhaustion events). Window: 10 minutes before the last log line ahead of the stop, to the
+# moment the stop was seen. The machine also slept 2026-12-26 02:04-10:41; the run it hit was voided and redone.
+PRESSURE = (("2026-12-25 22:35:58", "2026-12-25 22:50:59", "memory pressure (stage stopped 1)"),
+            ("2026-12-25 23:38:34", "2026-12-25 23:55:00", "memory pressure (stage stopped 2)"),
+            ("2026-12-26 15:53:43", "2026-12-26 16:08:00", "memory pressure (stage stopped 3)"))  # fmt: skip
+SLOW = 2.0  # flag a run with less than 1/SLOW of the median throughput of its setting
+
+
+def run_span(name) -> tuple[float, float]:
+    t = [json.loads(line) for line in open(RUNS / name / "timings.jsonl")]
+    starts = [x.get("received_at", x.get("at")) for x in t if x.get("received_at", x.get("at"))]
+    ends = [x.get("written_at", x.get("at")) for x in t if x.get("written_at", x.get("at"))]
+    return min(starts), max(ends)
+
+
+def add_flags(df: pd.DataFrame, rate: str) -> pd.DataFrame:
+    """Flag runs from a memory-pressure window and runs more than SLOW x slower than their setting's median."""
+    df = df.copy()
+    windows = [(time.mktime(time.strptime(a, "%Y-%m-%d %H:%M:%S")), time.mktime(time.strptime(b, "%Y-%m-%d %H:%M:%S")), why) for a, b, why in PRESSURE]
+    spans = [run_span(n) for n in df.run]
+    df["started"] = [time.strftime("%Y-%m-%d %H:%M", time.localtime(s)) for s, _ in spans]
+    df["setting"] = [n.replace(f"_{s}_", "_", 1) for n, s in zip(df.run, df.seed)]
+    median = df.groupby("setting")[rate].transform("median")
+    flags = []
+    for (s, e), r, med in zip(spans, df[rate], median):
+        f = [why for a, b, why in windows if s <= b and e >= a]
+        if r < med / SLOW:
+            f.append(f"slow: {r:,.0f} rows/s, under half the setting median {med:,.0f}")
+        flags.append("; ".join(f))
+    df["flag"] = flags
+    return df
+
+
 def spread(values, fmt="{:,.0f}"):
     v = np.asarray([x for x in values if x is not None and x == x], float)
     if not len(v):
@@ -393,9 +428,11 @@ def spread(values, fmt="{:,.0f}"):
 
 
 def table(subset, key, label, cols):
+    """Rows holding a flagged run are marked with a dagger; flagged runs are kept, never dropped."""
     lines = ["| " + " | ".join([label] + [c[1] for c in cols]) + " |", "|---" * (len(cols) + 1) + "|"]
     for k, part in subset.groupby(key, sort=False):
-        lines.append(f"| {k} | " + " | ".join(spread(part[c[0]], c[2] if len(c) > 2 else "{:,.0f}") for c in cols) + " |")
+        mark = " †" if "flag" in part and part.flag.astype(bool).any() else ""
+        lines.append(f"| {k}{mark} | " + " | ".join(spread(part[c[0]], c[2] if len(c) > 2 else "{:,.0f}") for c in cols) + " |")
     return lines
 
 
@@ -461,6 +498,19 @@ def measurement_tables(m: pd.DataFrame, reads: pd.DataFrame) -> str:
         for r in live.sort_values(["stream", "run"]).itertuples():
             out.append(f"| {r.stream} | {r.run.split('_live')[-1]}% of the measured maximum | {r.throughput_rows_s:,.0f} | {r.e2e_ms_median:,.0f} "
                        f"| {r.e2e_ms_p95:,.0f} | {r.e2e_ms_max:,.0f} | {r.e2e_ms_median_first_half:,.0f} | {r.e2e_ms_median_second_half:,.0f} |")  # fmt: skip
+    flagged = pd.concat([m[m.flag.astype(bool)][["run", "started", "throughput_rows_s", "flag"]].rename(columns={"throughput_rows_s": "rate"}),
+                         reads[reads.flag.astype(bool)][["run", "started", "rows_s", "flag"]].rename(columns={"rows_s": "rate"})])  # fmt: skip
+    out += ["", "## † Flagged runs (kept in the tables above)", "",
+            "A row marked † contains at least one flagged run. Flags: **memory pressure** = the run overlaps one of the three periods when "
+            "Claude Code stopped the stage for low memory (from 10 minutes before the last log line ahead of the stop to when the stop was "
+            "seen); **slow** = throughput under half the median of the same setting (stream, variant, cores, batch size, saving, mode) over "
+            "the three replays. Windows logged no resource-exhaustion events. One run hit by the machine sleeping overnight "
+            "(a 31,038 s pause) was voided and run again; only the rerun is in the tables.", ""]  # fmt: skip
+    if len(flagged):
+        out += ["| Run | Started | Rows/s | Flag |", "|---|---|---|---|"]
+        out += [f"| {r.run} | {r.started} | {r.rate:,.0f} | {r.flag} |" for r in flagged.itertuples()]
+    else:
+        out.append("No run was flagged.")
     return "\n".join(out) + "\n"
 
 

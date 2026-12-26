@@ -3,7 +3,7 @@
 Pass: predictions identical to the saved Step 4 run on every row, and alarms and replacements at the same rows.
 
 Main runs (local[1], 1,000-row micro-batches): 60; identical: 60; rows differing in total: 0; alarm rows identical: 60; replacement rows identical: 60.
-Every other run with 1,000-row blocks (local[2] and local[4], no state saving, live, restarted) was checked the same way: 4 of 4 identical.
+Every other run with 1,000-row blocks (local[2] and local[4], no state saving, live, restarted) was checked the same way: 55 of 55 identical.
 
 | Seed | Stream | Variant | Rows | Rows differing | Alarms (same rows) | Replacements (same rows) |
 |---|---|---|---|---|---|---|
