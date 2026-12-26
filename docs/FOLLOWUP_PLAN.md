@@ -33,6 +33,7 @@ Order: F1, then F2, then F3 (only if time allows). Commit after each. Seeds: 0-7
 - **Runs:** A, C and KF50 on credit_control and cic_thinned, seeds 100-114.
   - k = 0 for A and C is run again with the new code and must be identical to Step 4 on every row.
   - KF50 at k = 0 is the Step 4 run (same replays); it is rerun on seed 100 only, as an identity check, to save about 2 CPU-hours.
+  - **Added after F1 (approved 2026-12-26, before any F2 run):** C at 1:20, the setting F1 chose, on credit_control for every k (0, 10,000, 50,000), seeds 100-114, so the practical setting is tested too. Its k = 0 runs must be identical to the F1 final runs of the same replays.
 - **Report:** prequential G-mean, fraud/attack recall and precision per k (also false positives per true positive), median [min, max] over the 15 replays, and paired differences against k = 0 per replay.
 
 ## F3. Distributed scoring (if time allows after F1 and F2)
@@ -54,6 +55,6 @@ Order: F1, then F2, then F3 (only if time allows). Commit after each. Seeds: 0-7
 | F1 code and tests | ratio already a setting; threshold mode | about 1 hour |
 | F1 runs | build 14 replays (seeds 0-7); 160 tuning runs; 60 final runs | about 30 minutes |
 | F2 code and tests | label-delay queue in the pipeline, delay in KF50 | about 1-2 hours |
-| F2 runs | 30 KF50 runs on CIC thinned at about 500 s dominate; about 20,000 CPU-seconds in all | about 3 hours |
+| F2 runs | 30 KF50 runs on CIC thinned at about 500 s dominate; about 20,000 CPU-seconds in all (C at 1:20 adds 45 credit runs, about 10 minutes) | about 3 hours |
 | F3 code and tests | broadcast and `mapInPandas` scoring | about 2 hours |
 | F3 runs | parity on 5 streams (about 1 hour); 27 throughput runs (about 3-5 hours) | about 4-6 hours |

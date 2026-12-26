@@ -220,11 +220,65 @@ def f1_report() -> None:
     print("written results/followup_f1.md")
 
 
+def f1_figure() -> None:
+    """Precision against recall, one point per setting (median, min-max bars); existing runs only."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    chosen = json.loads((FOLLOWUP / "f1_choice.json").read_text())["chosen"]
+    final, tune = pd.read_csv("results/followup_f1_final_runs.csv"), pd.read_csv("results/followup_f1_tuning_runs.csv")
+    blue, orange, aqua, ink, muted, grid = "#257de0", "#f47230", "#00b894", "#1f1f1f", "#6b6b6b", "#e6e6e6"
+    names = {"R1": "1:1", "R4": "1:4", "R10": "1:10", "R20": "1:20", "T": "1:1 + threshold"}
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.8), sharex=True, sharey=True)
+    for ax, stream in zip(axes, CREDIT):
+        f, tu = final[final.stream == stream], tune[(tune.stream == stream) & (tune.method == "C")]
+        points = []  # (name, runs, colour, final seeds?)
+        for k in F1_ORDER:
+            if k == "R1":
+                points.append((names[k], f[f.label == "C (Step 4, 1:1)"], blue, True))
+            elif k == chosen:
+                points.append((names[k], f[f.label == f"C ({chosen})"], blue, True))
+            else:
+                points.append((names[k], tu[tu.setting == k], blue, False))
+        line = [(r.positive_recall.median(), r.precision.median()) for name, r, _, _ in points if name != names["T"]]  # ratios only
+        ax.plot(*zip(*line), color=blue, lw=1, alpha=0.5, zorder=1)
+        for label, runs, colour in (("KF50", f[f.label == "KF50 (Step 4)"], orange), ("N", f[f.label == "N (Step 4)"], aqua)):
+            points.append((label, runs, colour, True))
+        for label, runs, colour, final_seeds in points:
+            x, y = runs.positive_recall, runs.precision
+            mx, my = x.median(), y.median()
+            ax.errorbar(mx, my, xerr=[[mx - x.min()], [x.max() - mx]], yerr=[[my - y.min()], [y.max() - my]],
+                        fmt="o" if final_seeds else "D", ms=8, color=colour, mfc=colour if final_seeds else "white",
+                        mec=colour, mew=2, elinewidth=1.2, capsize=0, zorder=3)  # fmt: skip
+            name = label if label in ("KF50", "N") else f"C {label}"
+            ax.annotate(name, (mx, my), xytext=(8, 6), textcoords="offset points", fontsize=9, color=ink)
+        ax.set_title(stream, fontsize=11, color=ink, loc="left")
+        ax.grid(color=grid, lw=0.8)
+        ax.set_axisbelow(True)
+        for side in ("top", "right"):
+            ax.spines[side].set_visible(False)
+        for side in ("left", "bottom"):
+            ax.spines[side].set_color(muted)
+        ax.tick_params(colors=muted, labelsize=9)
+        ax.set_xlabel("Fraud recall", color=ink)
+    axes[0].set_ylabel("Precision", color=ink)
+    handles = [plt.Line2D([], [], marker="o", ls="", color=muted, ms=8, label="seeds 100-114 (15 replays)"),
+               plt.Line2D([], [], marker="D", ls="", color=muted, mfc="white", mew=2, ms=8,
+                          label="tuning seeds 0-7 only (8 replays): no runs on 100-114")]  # fmt: skip
+    fig.legend(handles=handles, loc="lower center", ncol=2, frameon=False, fontsize=9)
+    fig.suptitle("Follow-up F1: precision against recall on credit card (C settings, KF50, N)", fontsize=12, color=ink, x=0.01, ha="left")
+    fig.tight_layout(rect=(0, 0.07, 1, 0.95))
+    fig.savefig("results/followup_f1_pr.png", dpi=150)
+    print("written results/followup_f1_pr.png")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Follow-up experiments")
-    parser.add_argument("stage", choices=["f1-build", "f1-tune", "f1-final", "f1-report"])
+    parser.add_argument("stage", choices=["f1-build", "f1-tune", "f1-final", "f1-report", "f1-figure"])
     args = parser.parse_args()
-    {"f1-build": f1_build, "f1-tune": f1_tune, "f1-final": f1_final, "f1-report": f1_report}[args.stage]()
+    {"f1-build": f1_build, "f1-tune": f1_tune, "f1-final": f1_final, "f1-report": f1_report, "f1-figure": f1_figure}[args.stage]()
 
 
 if __name__ == "__main__":

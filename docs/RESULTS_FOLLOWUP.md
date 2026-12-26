@@ -35,3 +35,9 @@ credit_drift gives the same picture (C at 1:20: G-mean 0.885, recall 0.784, prec
 - **Against KF50,** C at 1:20 still has higher G-mean (+0.011 and +0.013) and recall (+0.020 and +0.024) in 15 of 15 replays, but lower precision (−0.30 and −0.31, lower in 15 of 15). The precision gap to the batch baseline narrows from about 0.65 to about 0.30 but does not close.
 - **A at 1:20** gives practically the same results as C (precision 0.436 and 0.432), as at 1:1: drift handling does not matter on these streams.
 - This is one setting chosen on tuning seeds and reported once. The main Step 4 results (1:1) are unchanged.
+- **1:20 was the most extreme ratio tested**, so a still lower ratio might do better. It was not tested, to avoid choosing a setting after seeing these results.
+- **F1 covers credit card only.** The CIC conclusions remain those of Step 4, at 1:1.
+
+![Follow-up F1: precision against recall on credit card](../results/followup_f1_pr.png)
+
+*Figure (`results/followup_f1_pr.png`): precision against fraud recall for C at each setting, KF50 and N, on credit_control (left) and credit_drift (right). Points are medians, bars the minimum to maximum. Filled circles: seeds 100-114, 15 replays (C at 1:20 from this follow-up; C at 1:1, KF50 and N from Step 4's saved runs). Hollow diamonds: C at 1:4, 1:10 and 1:1 + threshold, which were run only on the tuning seeds 0-7 (8 replays) and have no runs on seeds 100-114, so they are not directly comparable with the filled points. The thin line joins the four oversampling ratios. Only existing runs are used.*
