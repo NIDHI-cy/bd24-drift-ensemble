@@ -1,0 +1,12 @@
+{
+  "chosen": "R20",
+  "best_gmean": 0.8970046005882453,
+  "eligible": [
+    "R1",
+    "R4",
+    "R10",
+    "R20"
+  ],
+  "top_precision": 0.4304903375014071,
+  "rule": "C, mean over seeds 0-7 and both credit streams: G-mean >= best - 0.02, then highest precision; ties within 0.005 go to the setting closest to R1 (order R1, R4, R10, R20, T)"
+}

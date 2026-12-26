@@ -194,7 +194,8 @@ def f1_report() -> None:
                 mark = "**chosen**" if k == chosen else ("eligible" if k in choice["eligible"] else "")
             out.append(f"| {method} | {names[k]} | {m.prequential_gmean:.3f} | {m.positive_recall:.3f} | {m.precision:.3f} | {m.fp_per_tp:.1f} | {m.fpr:.4f} | {mark} |")
     thresholds = tune[tune.setting == "T"].threshold
-    out += ["", f"Thresholds chosen on the warm-up (setting T): median {thresholds.median():.3f} [{thresholds.min():.3f}, {thresholds.max():.3f}].", ""]
+    out += ["", f"Thresholds chosen on the warm-up (setting T): median {thresholds.median():.5f} [{thresholds.min():.5f}, {thresholds.max():.5f}] "
+            "(the members' fraud probabilities are extreme: on seed 0, credit_control, the median warm-up score of a fraud is 1.0, so the F1-best cut lies just below 1).", ""]
     out += [f"## Final: {names[chosen]} on seeds 100-114, once", "",
             "Median [min, max] over the 15 replays. N, KF50 and the 1:1 runs of C and A are Step 4's saved runs of the same replays.", ""]  # fmt: skip
     order = [f"C ({chosen})", f"A ({chosen})", "C (Step 4, 1:1)", "A (Step 4, 1:1)", "KF50 (Step 4)", "N (Step 4)"]
@@ -216,7 +217,7 @@ def f1_report() -> None:
             out.append(f"| {a} − {b} | " + " | ".join(cells) + " |")
         out.append("")
     Path("results/followup_f1.md").write_text("\n".join(out) + "\n", encoding="utf-8")
-    print("\n".join(out))
+    print("written results/followup_f1.md")
 
 
 def main() -> None:
