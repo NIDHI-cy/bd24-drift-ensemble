@@ -55,6 +55,12 @@ class Config:
     still_low: float = 0.9  # replace again below this share of the old G-mean
     max_repeats: int = 1
     log_comparison: bool = True  # new vs replaced vs surviving members
+    # Follow-up F1 only. "warmup_f1": flag the minority when the members' minority
+    # probability, averaged with their minority voting weights, reaches a threshold
+    # chosen to maximise F1 on the warm-up (each warm-up block from
+    # threshold_from_block on scored before it is trained on). None = weighted vote.
+    decision_threshold: str | None = None
+    threshold_from_block: int = 10
 
     def __post_init__(self):
         if self.voting not in VOTING:
@@ -84,6 +90,10 @@ class Config:
                 raise ValueError("member_mix buffers must be in 1..recent_capacity")
         if self.max_lookback is not None and self.max_lookback < 1:
             raise ValueError("max_lookback must be None or at least 1")
+        if self.decision_threshold not in (None, "warmup_f1"):
+            raise ValueError("decision_threshold must be None or 'warmup_f1'")
+        if self.decision_threshold and self.n_classes != 2:
+            raise ValueError("a decision threshold needs two classes")
 
 
 # Settings that define each method; everything else is shared between them.
@@ -181,6 +191,8 @@ class Pipeline:
         self._new = set()  # ids of members that already learned the current batch
         self._comparison = None
         self._gmeans = deque(maxlen=1000)  # (last row, G-mean) of recent batches
+        self.threshold = None  # follow-up F1: set when the warm-up ends
+        self._warm_scores = []  # (scores, labels) of warm-up blocks, for the threshold
 
     def _new_member(self, member_id: int, recent_rows: int | None, rate: float) -> Member:
         config = self.config
@@ -197,6 +209,8 @@ class Pipeline:
         """Train without predicting or scoring."""
         self._warm_counts += np.bincount(y, minlength=self.config.n_classes)
         self._set_copies(self._warm_counts[self.config.minority_label] / self._warm_counts.sum())
+        if self.config.decision_threshold and self.batch_index >= self.config.threshold_from_block:
+            self._warm_scores.append((self.minority_score(X), np.asarray(y)))  # before training on it
         self._learn(X, y)
 
     def process(self, X: np.ndarray, y: np.ndarray) -> BatchResult:
@@ -205,7 +219,7 @@ class Pipeline:
             raise RuntimeError("call warm_up() before process()")
         started, self._diagnosis_seconds = perf_counter(), 0.0
         votes = self.predict_members(X)
-        predictions = self._combine(votes)
+        predictions = self._decide(votes, X)
         t_predict = perf_counter()
         gmean = self.metrics.update(y, predictions)
         agreement = pairwise_agreement(votes)
@@ -245,7 +259,46 @@ class Pipeline:
 
     def predict(self, X: np.ndarray) -> np.ndarray:
         """Ensemble predictions without changing any state."""
-        return self._combine(self.predict_members(X))
+        return self._decide(self.predict_members(X), X)
+
+    def _decide(self, votes, X):
+        if not self.config.decision_threshold:
+            return self._combine(votes)
+        if self.threshold is None:
+            self._choose_threshold()
+        rare = self.config.minority_label
+        return np.where(self.minority_score(X) >= self.threshold, rare, 1 - rare)
+
+    def minority_score(self, X: np.ndarray) -> np.ndarray:
+        """Members' minority probabilities, averaged with their minority voting weights."""
+        rare = self.config.minority_label
+        weights = vote_weights(self.recalls.values, self.config.voting)[:, rare]
+        probabilities = np.stack([m.probability(X, rare) for m in self.members])
+        if weights.sum() <= 0:
+            return probabilities.mean(axis=0)
+        return weights @ probabilities / weights.sum()
+
+    def _choose_threshold(self) -> None:
+        """The score that maximises F1 on the warm-up scores; ties go to the highest."""
+        rare = self.config.minority_label
+        if self._warm_scores:
+            scores = np.concatenate([s for s, _ in self._warm_scores])
+            positive = np.concatenate([y for _, y in self._warm_scores]) == rare
+        else:
+            scores, positive = np.empty(0), np.empty(0, bool)
+        threshold, f1 = 0.5, np.nan
+        if positive.any():
+            order = np.argsort(-scores, kind="stable")
+            s, pos = scores[order], positive[order]
+            tp, fp = np.cumsum(pos), np.cumsum(~pos)
+            last = np.r_[s[1:] != s[:-1], True]  # flag all records with score >= s[i]
+            f1s = np.where(last, 2 * tp / (tp + fp + positive.sum()), -1.0)
+            best = np.flatnonzero(f1s == f1s.max())[0]  # highest score among the best
+            threshold, f1 = float(s[best]), float(f1s[best])
+        self.threshold = threshold
+        self.events.append(dict(type="threshold", row=self.next_row, threshold=threshold, warmup_f1=f1,
+                                scored_rows=int(len(scores)), positives=int(positive.sum())))  # fmt: skip
+        self._warm_scores = []
 
     def _combine(self, votes):
         return combine_votes(votes, vote_weights(self.recalls.values, self.config.voting))

@@ -35,6 +35,10 @@ class Member:
     def predict(self, X: np.ndarray) -> np.ndarray:
         return self._model.predict(X[:, self.features])
 
+    def probability(self, X: np.ndarray, label: int) -> np.ndarray:
+        """Probability of `label` for each record (follow-up F1 threshold)."""
+        return self._model.predict_proba(X[:, self.features])[:, label]
+
     def train(
         self,
         X: np.ndarray,
