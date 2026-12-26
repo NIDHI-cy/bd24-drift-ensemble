@@ -70,6 +70,8 @@ Step 4 (real data, branch `step-4-real-data`) is done: the full run on seeds 100
 
 Step 5 (Kafka + Spark Structured Streaming, branch `step-4-real-data`) is done; results are in `docs/RESULTS_STEP5.md`. Main finding: the Spark runner matches Step 4 row for row (115 of 115 runs) and resumes after hard kills with identical predictions; the ensemble runs on the driver, throughput is about 3,200-5,100 rows/s at 1,000-row micro-batches, bounded mainly by Spark's per-micro-batch overhead, and more cores do not help. Limitations and future work, with their evidence files: `docs/LIMITATIONS.md`.
 
+Follow-up experiments F1-F3 (precision on credit card, delayed labels, distributed scoring) are planned in `docs/FOLLOWUP_PLAN.md`. They are labelled "follow-up" everywhere and kept separate: the Step 3-5 results must not change.
+
 Seeds 0-7 are for tuning and 20-27 for validation. Report final results on seeds 100 and up only.
 
 Large intermediate files go to `BD24_DATA` (default `~/bd24-data`), outside OneDrive.
