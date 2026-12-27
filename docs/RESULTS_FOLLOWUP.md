@@ -49,19 +49,19 @@ Plan: `docs/FOLLOWUP_PLAN.md` (F2, with C at 1:20 added before any run). Full ta
 
 **Setup.** A row's label reaches the method only k rows after the row was predicted: detectors, recall weights, replacement, training and C's own G-mean all wait. KF50 retrains only on rows whose labels have arrived. Every prediction is still scored against its true label at once. k = 0, 10,000 and 50,000 rows; seeds 100-114, 15 replays per cell; median [min, max]. 50,000 rows is 24-27% of credit_control's scored rows (184,741-205,194 per replay) and about 5% of cic_thinned's (1,028,727-1,029,723). The last k labels of a stream are never used.
 
-**Checks.** 287 runs, none failed: 281 in `f2-run` and 6 in the earlier `f2-check`. All 77 k = 0 runs (A and C at 1:1 on both streams, C at 1:20 on credit card, KF50 on seed 100) are identical to their references on every row (Step 4, or F1 for C at 1:20). KF50 at k = 0 on seeds 101-114 is Step 4's run. Run time was 17,009 s (4.7 hours) with 2 workers. Times are not compared, so no runs are flagged.
+**Checks.** 287 runs, none failed: 281 in `f2-run` and 6 in the earlier `f2-check`. After the audit fix R7 (below), the 90 runs of C at k > 0 were rerun, also without failures. All 77 k = 0 runs (A and C at 1:1 on both streams, C at 1:20 on credit card, KF50 on seed 100) are identical to their references on every row (Step 4, or F1 for C at 1:20). KF50 at k = 0 on seeds 101-114 is Step 4's run. Run time was 17,009 s (4.7 hours) with 2 workers. Times are not compared, so no runs are flagged.
 
 **Credit card (credit_control).**
-- **G-mean and recall barely move for any method.** Paired medians against k = 0 stay within ±0.013, and the direction varies across replays. The one consistent drop is C at k = 50,000: G-mean −0.009, lower in 12 of 15 replays.
-- **Precision falls for the online methods as k grows.** At k = 50,000, A falls by 0.039, C by 0.040 and C at 1:20 by 0.096, each lower in 15 of 15 replays. For C at 1:20, false alerts per fraud caught rise from a median of 1.3 to 1.8. The four worst replays reach 3.7-5.3, against at most 2.0 at k = 0.
+- **G-mean and recall barely move for any method.** Paired medians against k = 0 stay within ±0.013, and the direction varies across replays. The one consistent drop is C at k = 50,000: G-mean −0.011, lower in 13 of 15 replays.
+- **Precision falls for the online methods as k grows.** At k = 50,000, A falls by 0.039, C by 0.044 and C at 1:20 by 0.096, each lower in 15 of 15 replays. For C at 1:20, false alerts per fraud caught rise from a median of 1.3 to 1.8. The four worst replays reach 3.7-5.3, against at most 2.0 at k = 0.
 - **KF50's precision is mixed:** +0.070 at k = 10,000 (11 replays higher, 4 lower) and −0.039 at k = 50,000 (6 higher, 9 lower).
 
 **CIC-IDS2017 thinned (cic_thinned).**
 - **The delay hurts every method badly.**
-  - At k = 10,000, G-mean falls by 0.108 for A and C, and by 0.229 for KF50.
-  - At k = 50,000, it falls by 0.51 (A), 0.47 (C) and 0.36 (KF50).
+  - At k = 10,000, G-mean falls by 0.108 (A), 0.117 (C) and 0.229 (KF50).
+  - At k = 50,000, it falls by 0.51 (A), 0.45 (C) and 0.36 (KF50).
   - All of these drops are lower in 15 of 15 replays.
-- **At k = 50,000, attack recall drops from about 0.94 to 0.22-0.24** for A and C.
+- **At k = 50,000, attack recall drops from about 0.94 to 0.22-0.26** for A and C.
 - **A likely reason, not tested:** in this stream, attack types arrive in bursts after first appearing. With a delay, a burst's labels arrive only after most of the burst has been scored.
 
 **Test of the burst explanation (saved F2 predictions only, no reruns).** Files: `results/followup_f2_bursts.md`, `.csv` and `.png`; stage `f2-bursts`.
@@ -74,20 +74,36 @@ Plan: `docs/FOLLOWUP_PLAN.md` (F2, with C at 1:20 added before any run). Full ta
 |---|---|---|---|---|---|
 | A | 10,000 | 0.36 (n = 45) | 0.24 (n = 165) | 0.57 (n = 210) | 0.09 (n = 165) |
 | A | 50,000 | 0.93 (n = 168) | 0.55 (n = 42) | 0.88 (n = 210) | 0.54 (n = 42) |
-| C | 10,000 | 0.21 (n = 45) | 0.27 (n = 165) | 0.57 (n = 210) | 0.06 (n = 165) |
-| C | 50,000 | 0.94 (n = 168) | 0.56 (n = 42) | 0.89 (n = 210) | 0.57 (n = 42) |
+| C | 10,000 | 0.20 (n = 45) | 0.24 (n = 165) | 0.59 (n = 210) | 0.04 (n = 165) |
+| C | 50,000 | 0.94 (n = 168) | 0.56 (n = 42) | 0.89 (n = 210) | 0.56 (n = 42) |
 | KF50 | 10,000 | 0.00 (n = 45) | 0.18 (n = 165) | 0.00 (n = 210) | 0.27 (n = 165) |
 | KF50 | 50,000 | 0.30 (n = 168) | 0.12 (n = 42) | 0.19 (n = 210) | 0.23 (n = 42) |
 
 - **For A and C, the data support the explanation for most of the loss, but not all of it.**
-  - Prediction (b) holds clearly. At k = 10,000, early flows lose 0.57 of recall and later flows only 0.06-0.09. At k = 50,000 the figures are 0.88-0.89 against 0.54-0.57.
-  - Prediction (a) holds at k = 50,000 (0.93-0.94 against 0.55-0.56) and for A at k = 10,000. For C at k = 10,000 it fails: 0.21 against 0.27. Only 3 blocks per replay are shorter than 10,000 rows.
-  - The burst mechanism does not explain the 0.54-0.57 still lost by later flows at k = 50,000. A likely part of it, not separated here: the model has also missed the most recent 50,000 rows of history. Also, the DDoS block lies in the stream's last 50,000 rows, so it gets no labels at all at that delay; its recall falls from 0.98 to 0 for A and C.
+  - Prediction (b) holds clearly. At k = 10,000, early flows lose 0.57-0.59 of recall and later flows only 0.04-0.09. At k = 50,000 the figures are 0.88-0.89 against 0.54-0.56.
+  - Prediction (a) holds at k = 50,000 (0.93-0.94 against 0.55-0.56) and for A at k = 10,000. For C at k = 10,000 it fails: 0.20 against 0.24. Only 3 blocks per replay are shorter than 10,000 rows.
+  - The burst mechanism does not explain the 0.54-0.56 still lost by later flows at k = 50,000. A likely part of it, not separated here: the model has also missed the most recent 50,000 rows of history. Also, the DDoS block lies in the stream's last 50,000 rows, so it gets no labels at all at that delay; its recall falls from 0.98 to 0 for A and C.
 - **For KF50 this is not a test.** It retrains only every 50,000 rows, so even at k = 0 it caught just 0.18 of the flows in a block's first 10,000 rows (A and C: 0.87). There was little early recall left to lose. Its losses are spread through the block and do not concentrate in short blocks or early flows.
 
 ![Follow-up F2: attack recall per attack block on cic_thinned](../results/followup_f2_bursts.png)
 
 *Figure (`results/followup_f2_bursts.png`): attack recall in each of the 14 attack blocks of cic_thinned, against block length in rows (log scale), for A, C and KF50 at k = 0, 10,000 and 50,000. Points are medians, bars the minimum to maximum over 15 replays. Points at one block are shifted slightly sideways so they do not hide each other. Dotted lines mark the two delays. Saved F2 predictions only; KF50 at k = 0 uses Step 4's runs.*
+
+**Correction: audit fix R7 (2026-12-27).** The first F2 runs had a bug that affected only C at k > 0. When C replaced members, the batches already predicted but still waiting for their labels carried the votes of the retired members. When those labels arrived, the new members' recall weights and ranking were updated with the retired members' votes. The fix updates, for each delayed batch, only the members that voted on it (`docs/AUDIT.md`, R7; a test fails on the old code). k = 0 is unaffected: its 77 runs are identical to their references, before and after. Only the 90 runs of C at k = 10,000 and 50,000 were rerun (1:1 on both streams, 1:20 on credit card, seeds 100-114); A, KF50 and every k = 0 run are unchanged. All F2 numbers above and below are from the rerun. Change, rerun minus before (median [min, max] over 15 replays; `results/followup_f2_r7_change.md`):
+
+| Stream | C at | k | Rows with a different prediction | G-mean | Recall | Precision |
+|---|---|---|---|---|---|---|
+| credit_control | 1:1 | 10,000 | 2 [0, 532] | 0.000 [-0.001, +0.002] | 0.000 [0.000, +0.003] | 0.000 [-0.002, 0.000] |
+| credit_control | 1:1 | 50,000 | 21 [0, 2,843] | 0.000 [-0.006, 0.000] | 0.000 [-0.007, 0.000] | 0.000 [-0.007, 0.000] |
+| credit_control | 1:20 | 10,000 | 0 [0, 4] | 0.000 | 0.000 | 0.000 [0.000, 0.000] |
+| credit_control | 1:20 | 50,000 | 0 [0, 3] | 0.000 | 0.000 | 0.000 [0.000, 0.000] |
+| cic_thinned | 1:1 | 10,000 | 859 [554, 1,698] | +0.002 [-0.042, +0.005] | +0.004 [-0.071, +0.008] | -0.008 [-0.032, -0.002] |
+| cic_thinned | 1:1 | 50,000 | 1,288 [221, 2,560] | +0.002 [-0.214, +0.108] | +0.001 [-0.158, +0.119] | -0.003 [-0.096, +0.028] |
+
+- **Credit card: practically no change.** At most a few thousand rows of about 190,000 change, and no metric moves by more than 0.007 in any replay.
+- **CIC thinned: small in the median, large in single replays at k = 50,000.** The median change is +0.002 in G-mean at both delays. At k = 50,000 one replay falls by 0.21 and another rises by 0.11. Replacement counts stay close to the old ones (at k = 50,000 a median of 16, against 17 before).
+- **Effects on the tables.** At k = 10,000, C's median G-mean on cic_thinned falls from 0.865 to 0.834. That is mostly one replay (seed 112: 0.876 to 0.834) moving across a gap in the middle of the distribution; its paired change against k = 0 moves only from −0.108 to −0.117. At k = 50,000, C's drop against k = 0 is −0.454 instead of −0.472, and its lead over KF50 is +0.112 instead of +0.089.
+- **No conclusion changes.** The delay still hurts every method badly on CIC thinned and mainly precision on credit card. The C vs KF50 ranking is unchanged at every k, and A and C still behave alike.
 
 **Does the C vs KF50 ranking change as k grows?**
 - **On credit card, no.** C (1:1 and 1:20) and A have higher G-mean and recall than KF50, and lower precision, at every k.
@@ -95,8 +111,8 @@ Plan: `docs/FOLLOWUP_PLAN.md` (F2, with C at 1:20 added before any run). Full ta
   - At 1:20, it is ahead in 13 of 15 at k = 10,000 and 14 of 15 at k = 50,000.
   - The precision gap to KF50 stays about 0.3 at 1:20 and about 0.65-0.73 at 1:1.
 - **On CIC thinned, the median ranking holds but becomes less consistent.**
-  - C's G-mean lead over KF50 is +0.196 at k = 0 and +0.337 at k = 10,000; KF50 degrades faster. C is ahead in 15 of 15 replays at both.
-  - At k = 50,000, the lead shrinks to +0.089, with C ahead in 12 replays and behind in 3.
+  - C's G-mean lead over KF50 is +0.196 at k = 0 and +0.338 at k = 10,000; KF50 degrades faster. C is ahead in 15 of 15 replays at both.
+  - At k = 50,000, the lead shrinks to +0.112, with C ahead in 12 replays and behind in 3.
   - A behaves the same as C.
 - **A against C:** as at k = 0, drift handling makes no practical difference at any delay.
 
@@ -114,10 +130,10 @@ Plan: `docs/FOLLOWUP_PLAN.md` (F2, with C at 1:20 added before any run). Full ta
 | A | 10,000 | 0.904 [0.898, 0.912] | 0.837 [0.821, 0.853] | 0.058 [0.031, 0.082] | 16.1 [11.2, 30.8] |
 | A | 50,000 | 0.901 [0.878, 0.917] | 0.842 [0.789, 0.860] | 0.039 [0.025, 0.073] | 24.7 [12.7, 39.6] |
 | C | 0 | 0.902 [0.885, 0.914] | 0.824 [0.796, 0.846] | 0.086 [0.073, 0.104] | 10.7 [8.7, 12.8] |
-| C | 10,000 | 0.905 [0.890, 0.913] | 0.833 [0.803, 0.853] | 0.062 [0.035, 0.106] | 15.2 [8.4, 27.8] |
-| C | 50,000 | 0.892 [0.870, 0.906] | 0.826 [0.771, 0.850] | 0.045 [0.030, 0.076] | 21.2 [12.2, 32.3] |
+| C | 10,000 | 0.904 [0.890, 0.913] | 0.835 [0.803, 0.853] | 0.062 [0.034, 0.106] | 15.2 [8.4, 28.1] |
+| C | 50,000 | 0.891 [0.870, 0.906] | 0.824 [0.771, 0.850] | 0.045 [0.024, 0.076] | 21.2 [12.2, 40.7] |
 | C at 1:20 | 0 | 0.888 [0.883, 0.897] | 0.791 [0.781, 0.806] | 0.437 [0.330, 0.467] | 1.3 [1.1, 2.0] |
-| C at 1:20 | 10,000 | 0.889 [0.883, 0.900] | 0.792 [0.781, 0.812] | 0.407 [0.146, 0.444] | 1.5 [1.3, 5.8] |
+| C at 1:20 | 10,000 | 0.889 [0.883, 0.900] | 0.792 [0.781, 0.812] | 0.407 [0.147, 0.444] | 1.5 [1.3, 5.8] |
 | C at 1:20 | 50,000 | 0.888 [0.873, 0.900] | 0.791 [0.763, 0.812] | 0.359 [0.158, 0.391] | 1.8 [1.6, 5.3] |
 | KF50 | 0 | 0.880 [0.867, 0.890] | 0.774 [0.753, 0.792] | 0.739 [0.607, 0.793] | 0.4 [0.3, 0.6] |
 | KF50 | 10,000 | 0.877 [0.873, 0.892] | 0.770 [0.762, 0.795] | 0.796 [0.727, 0.818] | 0.3 [0.2, 0.4] |
@@ -129,8 +145,8 @@ Paired differences against k = 0 (median [min, max]; replays higher / lower):
 |---|---|---|---|---|
 | A | 10,000 | 0.002 [-0.012, 0.015] (9 / 6) | 0.013 [-0.010, 0.035] (11 / 4) | -0.019 [-0.039, -0.007] (0 / 15) |
 | A | 50,000 | -0.004 [-0.013, 0.013] (4 / 11) | 0.007 [-0.018, 0.045] (11 / 3) | -0.039 [-0.051, -0.016] (0 / 15) |
-| C | 10,000 | 0.006 [-0.013, 0.018] (10 / 5) | 0.010 [-0.014, 0.047] (10 / 5) | -0.025 [-0.050, 0.010] (4 / 11) |
-| C | 50,000 | -0.009 [-0.022, 0.005] (3 / 12) | -0.004 [-0.027, 0.027] (7 / 8) | -0.040 [-0.062, -0.015] (0 / 15) |
+| C | 10,000 | 0.006 [-0.012, 0.017] (10 / 5) | 0.010 [-0.014, 0.047] (10 / 5) | -0.025 [-0.050, 0.010] (4 / 11) |
+| C | 50,000 | -0.011 [-0.022, 0.004] (2 / 13) | -0.004 [-0.027, 0.027] (6 / 8) | -0.044 [-0.065, -0.015] (0 / 15) |
 | C at 1:20 | 10,000 | -0.000 [-0.006, 0.008] (7 / 8) | 0.000 [-0.010, 0.017] (7 / 5) | -0.036 [-0.220, 0.009] (3 / 12) |
 | C at 1:20 | 50,000 | -0.001 [-0.011, 0.004] (5 / 10) | 0.000 [-0.019, 0.010] (5 / 7) | -0.096 [-0.232, -0.054] (0 / 15) |
 | KF50 | 10,000 | 0.000 [-0.008, 0.006] (8 / 7) | 0.000 [-0.014, 0.011] (6 / 4) | 0.070 [-0.042, 0.189] (11 / 4) |
@@ -144,10 +160,10 @@ Paired differences against KF50 at the same k (median [min, max]; replays higher
 | A | 10,000 | 0.025 [0.016, 0.038] (15 / 0) | 0.069 [0.042, 0.082] (15 / 0) | -0.735 [-0.782, -0.658] (0 / 15) |
 | A | 50,000 | 0.025 [0.009, 0.034] (15 / 0) | 0.073 [0.032, 0.097] (15 / 0) | -0.648 [-0.795, -0.487] (0 / 15) |
 | C | 0 | 0.020 [0.012, 0.035] (15 / 0) | 0.047 [0.030, 0.071] (15 / 0) | -0.666 [-0.716, -0.513] (0 / 15) |
-| C | 10,000 | 0.026 [0.008, 0.037] (15 / 0) | 0.067 [0.025, 0.085] (15 / 0) | -0.730 [-0.778, -0.649] (0 / 15) |
-| C | 50,000 | 0.016 [0.000, 0.029] (15 / 0) | 0.052 [0.014, 0.082] (15 / 0) | -0.646 [-0.794, -0.487] (0 / 15) |
+| C | 10,000 | 0.028 [0.008, 0.037] (15 / 0) | 0.069 [0.025, 0.085] (15 / 0) | -0.730 [-0.779, -0.648] (0 / 15) |
+| C | 50,000 | 0.016 [0.000, 0.027] (15 / 0) | 0.052 [0.014, 0.082] (15 / 0) | -0.646 [-0.801, -0.487] (0 / 15) |
 | C at 1:20 | 0 | 0.011 [0.003, 0.020] (15 / 0) | 0.020 [0.007, 0.037] (15 / 0) | -0.297 [-0.441, -0.187] (0 / 15) |
-| C at 1:20 | 10,000 | 0.011 [-0.001, 0.023] (13 / 2) | 0.022 [0.000, 0.043] (13 / 0) | -0.379 [-0.667, -0.319] (0 / 15) |
+| C at 1:20 | 10,000 | 0.011 [-0.001, 0.023] (13 / 2) | 0.022 [0.000, 0.043] (13 / 0) | -0.379 [-0.666, -0.319] (0 / 15) |
 | C at 1:20 | 50,000 | 0.015 [-0.005, 0.024] (14 / 1) | 0.028 [-0.007, 0.043] (14 / 1) | -0.333 [-0.650, -0.161] (0 / 15) |
 
 ### cic_thinned
@@ -158,8 +174,8 @@ Paired differences against KF50 at the same k (median [min, max]; replays higher
 | A | 10,000 | 0.863 [0.817, 0.884] | 0.749 [0.672, 0.787] | 0.261 [0.234, 0.283] | 2.8 [2.5, 3.3] |
 | A | 50,000 | 0.464 [0.306, 0.581] | 0.217 [0.094, 0.340] | 0.092 [0.044, 0.133] | 9.8 [6.5, 21.8] |
 | C | 0 | 0.964 [0.939, 0.975] | 0.939 [0.885, 0.955] | 0.385 [0.186, 0.426] | 1.6 [1.3, 4.4] |
-| C | 10,000 | 0.865 [0.740, 0.902] | 0.752 [0.550, 0.819] | 0.272 [0.248, 0.311] | 2.7 [2.2, 3.0] |
-| C | 50,000 | 0.491 [0.253, 0.554] | 0.242 [0.064, 0.308] | 0.119 [0.040, 0.151] | 7.4 [5.6, 23.8] |
+| C | 10,000 | 0.834 [0.742, 0.903] | 0.700 [0.554, 0.821] | 0.264 [0.240, 0.303] | 2.8 [2.3, 3.2] |
+| C | 50,000 | 0.509 [0.255, 0.599] | 0.261 [0.065, 0.361] | 0.117 [0.038, 0.164] | 7.6 [5.1, 25.1] |
 | KF50 | 0 | 0.771 [0.678, 0.796] | 0.597 [0.460, 0.637] | 0.286 [0.228, 0.353] | 2.5 [1.8, 3.4] |
 | KF50 | 10,000 | 0.514 [0.379, 0.560] | 0.265 [0.144, 0.315] | 0.152 [0.102, 0.176] | 5.6 [4.7, 8.8] |
 | KF50 | 50,000 | 0.411 [0.300, 0.420] | 0.170 [0.090, 0.178] | 0.105 [0.049, 0.125] | 8.5 [7.0, 19.2] |
@@ -170,8 +186,8 @@ Paired differences against k = 0 (median [min, max]; replays higher / lower):
 |---|---|---|---|---|
 | A | 10,000 | -0.108 [-0.140, -0.077] (0 / 15) | -0.199 [-0.251, -0.141] (0 / 15) | -0.088 [-0.105, -0.077] (0 / 15) |
 | A | 50,000 | -0.512 [-0.644, -0.383] (0 / 15) | -0.717 [-0.830, -0.595] (0 / 15) | -0.260 [-0.316, -0.210] (0 / 15) |
-| C | 10,000 | -0.108 [-0.206, -0.066] (0 / 15) | -0.198 [-0.348, -0.124] (0 / 15) | -0.109 [-0.145, 0.096] (1 / 14) |
-| C | 50,000 | -0.472 [-0.693, -0.388] (0 / 15) | -0.689 [-0.835, -0.583] (0 / 15) | -0.263 [-0.347, -0.075] (0 / 15) |
+| C | 10,000 | -0.117 [-0.203, -0.065] (0 / 15) | -0.205 [-0.343, -0.122] (0 / 15) | -0.113 [-0.157, 0.091] (1 / 14) |
+| C | 50,000 | -0.454 [-0.692, -0.356] (0 / 15) | -0.681 [-0.847, -0.546] (0 / 15) | -0.265 [-0.347, -0.047] (0 / 15) |
 | KF50 | 10,000 | -0.229 [-0.312, -0.176] (0 / 15) | -0.304 [-0.400, -0.226] (0 / 15) | -0.135 [-0.201, -0.097] (0 / 15) |
 | KF50 | 50,000 | -0.363 [-0.471, -0.261] (0 / 15) | -0.431 [-0.507, -0.286] (0 / 15) | -0.191 [-0.242, -0.148] (0 / 15) |
 
@@ -183,8 +199,8 @@ Paired differences against KF50 at the same k (median [min, max]; replays higher
 | A | 10,000 | 0.331 [0.264, 0.458] (15 / 0) | 0.478 [0.368, 0.562] (15 / 0) | 0.110 [0.083, 0.158] (15 / 0) |
 | A | 50,000 | 0.058 [-0.115, 0.259] (11 / 4) | 0.052 [-0.084, 0.236] (11 / 4) | 0.008 [-0.049, 0.075] (8 / 7) |
 | C | 0 | 0.196 [0.145, 0.285] (15 / 0) | 0.344 [0.253, 0.479] (15 / 0) | 0.087 [-0.167, 0.161] (14 / 1) |
-| C | 10,000 | 0.337 [0.198, 0.416] (15 / 0) | 0.469 [0.255, 0.570] (15 / 0) | 0.129 [0.097, 0.151] (15 / 0) |
-| C | 50,000 | 0.089 [-0.167, 0.201] (12 / 3) | 0.083 [-0.113, 0.171] (12 / 2) | 0.025 [-0.041, 0.060] (12 / 3) |
+| C | 10,000 | 0.338 [0.201, 0.416] (15 / 0) | 0.453 [0.259, 0.576] (15 / 0) | 0.125 [0.089, 0.148] (15 / 0) |
+| C | 50,000 | 0.112 [-0.165, 0.201] (12 / 3) | 0.108 [-0.112, 0.187] (12 / 3) | 0.015 [-0.058, 0.057] (11 / 4) |
 
 ## F3. Distributed scoring
 
