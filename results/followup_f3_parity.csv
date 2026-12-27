@@ -1,0 +1,6 @@
+stage,stream,seed,cores,parity,rows_differing,executor_blocks,fallback_blocks
+parity,credit_control,0,1,identical,0,200,1
+parity,credit_drift,0,1,identical,0,200,1
+parity,cic_thinned,0,1,identical,0,1029,1
+parity,cic_thinned_drift,0,1,identical,0,1029,1
+parity,cic_natural,0,1,identical,0,1477,1

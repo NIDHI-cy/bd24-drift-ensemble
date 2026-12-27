@@ -183,3 +183,54 @@ Paired differences against KF50 at the same k (median [min, max]; replays higher
 | C | 0 | 0.196 [0.145, 0.285] (15 / 0) | 0.344 [0.253, 0.479] (15 / 0) | 0.087 [-0.167, 0.161] (14 / 1) |
 | C | 10,000 | 0.337 [0.198, 0.416] (15 / 0) | 0.469 [0.255, 0.570] (15 / 0) | 0.129 [0.097, 0.151] (15 / 0) |
 | C | 50,000 | 0.089 [-0.167, 0.201] (12 / 3) | 0.083 [-0.113, 0.171] (12 / 2) | 0.025 [-0.041, 0.060] (12 / 3) |
+
+## F3. Distributed scoring
+
+Plan: `docs/FOLLOWUP_PLAN.md` (F3, reduced before any run). Full tables: `results/followup_f3.md`, `results/followup_f3_parity.csv`, `results/followup_f3_throughput.csv`; log: `BD24_DATA/followup/f3/log.txt`.
+
+**Setup.**
+- For each scored micro-batch, the driver broadcasts the current members.
+- The executors decode the rows and compute every member's vote with `mapInPandas`. The rows are split into one partition per core, because the Kafka topic has one partition.
+- The driver passes those votes to the unchanged pipeline step. Training, detectors and weights stay on the driver.
+- A block that is not exactly one micro-batch is voted on by the driver and counted as a fallback.
+
+**Parity.**
+- C on seed 0, all five streams, at `local[1]`: identical to Step 4 on every row, with the same alarms and replacements.
+- All 9 throughput runs on replay 100 are also identical to Step 4.
+- Every run had exactly one driver fallback block: the stream's last, partial block. All other scored blocks used executor votes (191 to 1,477 per run).
+
+**Throughput.** Each run is compared with Step 5's driver-mode run on the same replay, stream, core count and settings: 1,000-row micro-batches, state saving on.
+
+| Stream | Cores | Driver rows/s | Distributed rows/s | Ratio | Trigger ms, median (driver / distributed) | Trigger ms, p95 (driver / distributed) | Read + votes ms, median (driver / distributed) | Broadcast ms | Fallback blocks | Parity | Flag |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| credit_control | 1 | 4,910 | 1,943 | 0.40 | 187 / 462 | 280 / 661 | 60 / 251 | 5.8 | 1 | identical | - |
+| credit_control | 2 | 3,046 | 1,814 | 0.60 | 306 / 492 | 450 / 766 | 91 / 297 | 5.1 | 1 | identical | - |
+| credit_control | 4 | 2,872 | 1,713 | 0.60 | 330 / 554 | 499 / 669 | 97 / 367 | 5.1 | 1 | identical | - |
+| cic_thinned | 1 | 5,236 | 2,258 | 0.43 | 174 / 418 | 268 / 571 | 53 / 231 | 4.6 | 1 | identical | - |
+| cic_thinned | 2 | 4,354 | 1,858 | 0.43 | 214 / 493 | 332 / 779 | 62 / 290 | 4.7 | 1 | identical | - |
+| cic_thinned | 4 | 4,540 | 1,782 | 0.39 | 200 / 545 | 308 / 654 | 60 / 351 | 4.6 | 1 | identical | low memory |
+| cic_natural | 1 | 2,811 | 2,162 | 0.77 | 320 / 440 | 571 / 613 | 84 / 229 | 4.8 | 1 | identical | low memory |
+| cic_natural | 2 | 3,978 | 1,892 | 0.48 | 224 / 499 | 399 / 695 | 60 / 287 | 4.6 | 1 | identical | low memory |
+| cic_natural | 4 | 2,994 | 1,731 | 0.58 | 308 / 560 | 501 / 727 | 82 / 351 | 4.7 | 1 | identical | low memory |
+
+*Flags.* "low memory" means less than 1.0 GB of free host memory at the start or end of the run, a rule fixed before the runs. The low readings, 0.88-0.93 GB, fall between runs, and the flagged runs' ratios are in line with the unflagged ones. The Step 5 driver-mode run for cic_natural at `local[1]` was itself flagged in Step 5 for memory pressure. Its 2,811 rows/s is below the 3,978 rows/s of the same stream at `local[2]`, so its ratio of 0.77 probably overstates distributed mode. No run had a pause of more than 60 s between micro-batches.
+
+**Findings.**
+- **Distributed scoring is slower than driver mode in all 9 runs:** 0.39-0.77 of driver throughput, or 0.39-0.60 without the flagged baseline. In rows/s, distributed mode reaches 1,713-2,258, against 2,811-5,236 in driver mode.
+- **More cores make distributed mode slower, not faster.**
+  - credit_control: 1,943, 1,814 and 1,713 rows/s at `local[1]`, `[2]` and `[4]`.
+  - cic_thinned: 2,258, 1,858 and 1,782 rows/s.
+  - cic_natural: 2,162, 1,892 and 1,731 rows/s, or 790, 888 and 967 s of run time.
+  - Splitting a 1,000-row micro-batch into more partitions adds a shuffle and more tasks, with almost no scoring work to share.
+- **The cost is the extra Spark job, not the broadcast.**
+  - Broadcasting the members takes about 5 ms.
+  - Reading plus voting takes a median of 229-367 ms per micro-batch, against 53-97 ms for reading, decoding and voting on the driver.
+  - Median trigger time rises from 174-330 ms to 418-560 ms.
+  - Scoring on the driver took about 4 ms per micro-batch in Step 5. Moving it to the executors replaces those 4 ms with a second Spark job per micro-batch: a Python worker round trip and Arrow serialisation, plus the repartition when there are 2 or more cores.
+- **Conclusion.** At 1,000-row micro-batches, scoring is too small a share of the work to gain from distribution, and Spark's per-job overhead dominates. Larger micro-batches would spread that overhead over more rows, but they were not tested, so it is not known whether distribution would then pay off.
+
+**Limits.**
+- Replay 100 only, so there is one run per setting and no ranges.
+- One laptop, with Spark in a 4 GB Docker container.
+- `local[n]` runs executors as threads and Python workers on the same machine. A real cluster adds network cost but also real extra machines, and this was not tested.
+- Only scoring is distributed; training stays on the driver.
