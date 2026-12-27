@@ -135,3 +135,4 @@ Fixed in the approved order, one commit per group. R10 and R12-R14 are left as t
    - N6: Step 5 names both commits, 891a516 (88 runs) and 892e1ad (8).
    - N7: fixed with R1.
    - R11: LIMITATIONS items 5 and 9 point to F1 and F2. Future work 1, 2 and 4 now say what F1-F3 did and what is still open. RESULTS_STEP5.md points to F3 for `mapInPandas`, and RESULTS_STEP4.md's conclusion points to F1.
+6. **Reproducibility.** A new `requirements.txt` pins the host environment of the reported local runs exactly: the core packages, matplotlib, pytest and all their dependencies, taken from this machine's installed versions. A fresh venv installed from it has exactly these versions and `pip check` finds no conflicts. README.md and CLAUDE.md install from it, with the pip upgrade as the first, required step.

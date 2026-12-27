@@ -78,7 +78,7 @@ Large intermediate files go to `BD24_DATA` (default `~/bd24-data`), outside OneD
 
 ## Commands
 
-- Install: `python -m pip install -e ".[dev]"` (Python 3.10)
+- Install (Python 3.10, pinned): `python -m pip install --upgrade pip`, `python -m pip install -r requirements.txt`, `python -m pip install --no-deps -e .`
 - Test: `python -m pytest -q`; test files are independent, so they can be run in parallel
 - Compare methods on a synthetic stream: `python -m bd24.runners.local` (`--methods C H --out DIR` also writes `events.json`)
 - Final experiments: `python -m bd24.eval.final rehearse` (tuning seeds); `run --confirm` uses the final seeds, once

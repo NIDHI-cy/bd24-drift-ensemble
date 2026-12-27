@@ -14,12 +14,12 @@ git clone <this repository> bd24
 cd bd24
 python -m venv .venv
 .venv\Scripts\activate                  # Linux: source .venv/bin/activate
-python -m pip install --upgrade pip     # needed: older pip cannot install this project in editable mode
-python -m pip install -r docker/spark/requirements.txt matplotlib==3.10.8
+python -m pip install --upgrade pip     # step 1, required: the pip a new venv ships with cannot install this project in editable mode
+python -m pip install -r requirements.txt
 python -m pip install --no-deps -e .
 ```
 
-`docker/spark/requirements.txt` pins the exact versions used for every reported run: numpy 2.2.6, scipy 1.15.3, scikit-learn 1.7.2, river 0.22.0, pandas 2.3.3, pyarrow 23.0.1 and pytest 9.1.1. Bit-for-bit parity needs these versions. `pyproject.toml` alone does not pin them.
+`requirements.txt` pins every package of the environment used for the reported local runs: numpy 2.2.6, scipy 1.15.3, scikit-learn 1.7.2, river 0.22.0, pandas 2.3.3, pyarrow 23.0.1, matplotlib 3.10.8 and pytest 9.1.1, and their dependencies. Bit-for-bit parity needs these versions. `pyproject.toml` alone does not pin them. The Spark image (`docker/spark/requirements.txt`) pins the same core versions.
 
 Large files live outside the repository in `BD24_DATA` (default `~/bd24-data`). Set it to another folder if you like: `$env:BD24_DATA = "D:\bd24-data"`.
 
