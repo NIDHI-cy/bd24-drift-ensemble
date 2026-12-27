@@ -23,7 +23,17 @@ A topic filled in advance is read with the `availableNow` trigger, so the query
 ends by itself after the last row. `--live` reads a topic still being filled
 (end-to-end latency runs) and stops the query once it is idle.
 
-Work files live in /work (a Docker volume); results go to BD24_DATA/step5/runs/<run>.
+Work files live in /work (a Docker volume); results go to BD24_DATA/step5/runs/<run>
+(`--out-root` changes step5 to another folder under BD24_DATA).
+
+`--distributed` (follow-up F3): each scored micro-batch is decoded and voted on by
+the executors. The driver broadcasts the current members (the previous broadcast
+is destroyed), `mapInPandas` returns every member's vote per row, and the driver
+hands those votes to the unchanged pipeline step. Training, detectors and weights
+stay on the driver. The rows are split into as many partitions as cores (the topic
+has one partition). Executor votes are used only for a block that is exactly the
+micro-batch's rows, since members change after every block; any other scored
+block is voted on by the driver and counted as a fallback.
 """
 
 import argparse
@@ -66,8 +76,10 @@ class StreamDriver:
     """
 
     def __init__(self, work: Path, rows: int, config: Config, block: int, warmup_blocks: int,
-                 save: bool = True, kill: tuple[str, int] | None = None, marker: Path | None = None):  # fmt: skip
+                 save: bool = True, kill: tuple[str, int] | None = None, marker: Path | None = None,
+                 distributed: bool = False):  # fmt: skip
         self.work, self.rows, self.block, self.warmup_blocks, self.save = work, rows, block, warmup_blocks, save
+        self.distributed = distributed
         self.kill, self.marker = kill, marker
         self.work.mkdir(parents=True, exist_ok=True)
         self.state_path = work / "state.pkl"
@@ -84,7 +96,7 @@ class StreamDriver:
                 path.write_bytes(b"")  # start empty: a micro-batch may complete no block
             self.state = dict(pipeline=Pipeline(config), last_batch_id=-1, next_row=0, held=None, blocks=0,
                               micro_batches=0, replacement_batches=0, predictions_bytes=0, timings_bytes=0,
-                              restarts=0, last_save_s=None)  # fmt: skip
+                              restarts=0, last_save_s=None, executor_blocks=0, fallback_blocks=0)  # fmt: skip
         self.done = self.state["next_row"] >= rows and self.state["held"] is None
 
     @staticmethod
@@ -104,7 +116,12 @@ class StreamDriver:
     def _due(self, point: str, count: int) -> bool:
         return bool(self.kill) and self.kill[0] == point and self.kill[1] == count and self.state["restarts"] == 0
 
-    def on_rows(self, seq, y, X, batch_id: int, received_at: float, timings: dict, kafka_ts=None) -> None:
+    def scoring_next(self) -> bool:
+        """Whether the next block is scored (not warm-up): only then are executor votes useful."""
+        return self.state["blocks"] >= self.warmup_blocks
+
+    def on_rows(self, seq, y, X, batch_id: int, received_at: float, timings: dict, kafka_ts=None, votes=None) -> None:
+        """`votes` (F3): members x rows, in the same order as `seq`, from the executors."""
         s = self.state
         if batch_id <= s["last_batch_id"]:  # delivered again after a restart: already applied
             self._finish(dict(batch_id=batch_id, skipped_batch=True, rows=int(len(seq)), received_at=received_at), [])
@@ -115,6 +132,10 @@ class StreamDriver:
         new = seq >= s["next_row"]  # a safety net; batch IDs normally catch re-deliveries
         skipped = int((~new).sum())
         seq, y, X, kafka_ts = seq[new], y[new], X[new], kafka_ts[new]
+        if votes is not None:
+            votes = votes[:, order][:, new]
+        # executor votes fit only a block made of exactly this micro-batch's rows, scored first
+        fits = votes is not None and s["held"] is None and len(seq) == self.block
         if len(seq) and (seq[0] != s["next_row"] or (np.diff(seq) != 1).any()):
             raise RuntimeError(f"rows missing: expected row {s['next_row']}, got {seq[0]}")
         if len(seq):
@@ -133,7 +154,10 @@ class StreamDriver:
                 out.append(np.full(len(yb), -1, dtype=np.int8))
             else:
                 events_before = len(pipeline.events)
-                out.append(pipeline.process(Xb, yb).predictions.astype(np.int8))
+                use = votes if fits and not blocks else None
+                if self.distributed:
+                    s["executor_blocks" if use is not None else "fallback_blocks"] += 1
+                out.append(pipeline.process(Xb, yb, votes=use).predictions.astype(np.int8))
                 for k, v in pipeline.batches[-1]["stages"].items():
                     stages[k] += v
                 replaced |= any(e["type"] == "replacement" for e in pipeline.events[events_before:])
@@ -189,6 +213,34 @@ class StreamDriver:
 
     def predictions(self) -> np.ndarray:
         return np.fromfile(self.pred_path, dtype=np.int8)
+
+
+def executor_votes(spark, df, members, cores: int):
+    """F3: decode and vote on the executors; returns (seq, y, X, kafka_ts, votes, broadcast_s)."""
+    import pandas as pd
+
+    t = time.perf_counter()
+    shared = spark.sparkContext.broadcast(members)
+    broadcast_s = time.perf_counter() - t
+
+    def vote(frames):
+        from bd24.runners.codec import decode as decode_rows
+
+        ensemble = shared.value
+        for frame in frames:
+            values = [bytes(v) for v in frame["value"]]
+            seq, _, X = decode_rows(values)
+            v = np.stack([m.predict(X) for m in ensemble]).astype(np.int64) if len(values) else np.empty((len(ensemble), 0), np.int64)
+            yield pd.DataFrame({"value": values, "timestamp": frame["timestamp"], "votes": [v[:, i].tobytes() for i in range(v.shape[1])]})
+
+    source = df.select("value", "timestamp")
+    if cores > 1:
+        source = source.repartition(cores)
+    rows = source.mapInPandas(vote, "value binary, timestamp timestamp, votes binary").collect()
+    shared.destroy()
+    seq, y, X = decode([bytes(r.value) for r in rows])
+    votes = np.frombuffer(b"".join(bytes(r.votes) for r in rows), dtype=np.int64).reshape(len(rows), len(members)).T if rows else None
+    return seq, y, X, [r.timestamp.timestamp() for r in rows], votes, broadcast_s
 
 
 def parity(stream: str, variant: str, seed: int, predictions: np.ndarray, events: list[dict]) -> dict:
@@ -281,6 +333,8 @@ def main() -> None:
     parser.add_argument("--live", action="store_true", help="the topic is still being filled (latency runs)")
     parser.add_argument("--read-only", action="store_true", help="only collect and decode (Kafka-to-Spark read time)")
     parser.add_argument("--kill", default="", help="restart test: point:n, point in mid, replacement, save, after_save")
+    parser.add_argument("--distributed", action="store_true", help="follow-up F3: vote on the executors with mapInPandas")
+    parser.add_argument("--out-root", default="step5", help="results folder under BD24_DATA (follow-up F3: followup/f3)")
     args = parser.parse_args()
 
     from pyspark.sql import SparkSession
@@ -306,7 +360,8 @@ def main() -> None:
     if args.read_only:
         return read_only(spark, args, name, work, meta, cores)
     driver = StreamDriver(work / "state", meta["rows"], method_config(args.stream, args.variant, args.seed), args.block,
-                          warmup_blocks, save=not args.no_save, kill=kill, marker=MARKERS / f"{name}.{args.kill.split(':')[0]}.ready")  # fmt: skip
+                          warmup_blocks, save=not args.no_save, kill=kill, marker=MARKERS / f"{name}.{args.kill.split(':')[0]}.ready",
+                          distributed=args.distributed)  # fmt: skip
     print(f"{name}: {'resuming at row ' + str(driver.state['next_row']) if driver.resumed else 'starting'}", flush=True)
 
     progress = []
@@ -330,6 +385,12 @@ def main() -> None:
 
     def on_batch(df, batch_id):
         received = time.time()
+        if args.distributed and driver.scoring_next() and batch_id > driver.state["last_batch_id"]:
+            t = time.perf_counter()
+            seq, y, X, kafka_ts, votes, broadcast_s = executor_votes(spark, df, driver.state["pipeline"].members, cores)
+            timings = dict(collect_s=time.perf_counter() - t - broadcast_s, decode_s=0.0, broadcast_s=broadcast_s, executor_votes=True)
+            driver.on_rows(seq, y, X, batch_id, received, timings, kafka_ts, votes=votes)
+            return
         t = time.perf_counter()
         rows = df.select("value", "timestamp").collect()
         collect_s = time.perf_counter() - t
@@ -367,7 +428,7 @@ def main() -> None:
     spark.stop()
 
     predictions, events = driver.predictions(), driver.state["pipeline"].events
-    out = DATA / "step5" / "runs" / name
+    out = DATA / args.out_root / "runs" / name
     out.mkdir(parents=True, exist_ok=True)
     np.save(out / "predictions.npy", predictions)
     shutil.copyfile(driver.time_path, out / "timings.jsonl")
@@ -378,6 +439,8 @@ def main() -> None:
                   throughput_only=throughput_only, warmup_blocks=warmup_blocks, state_saving=not args.no_save, live=args.live,
                   rows=meta["rows"], warmup=meta["warmup"], micro_batches=driver.state["micro_batches"],
                   blocks=driver.state["blocks"], restarts=driver.state["restarts"], wall_seconds_this_process=wall,
+                  distributed=args.distributed, executor_blocks=driver.state.get("executor_blocks", 0),
+                  fallback_blocks=driver.state.get("fallback_blocks", 0),
                   spark=spark_version, state_bytes=driver.state_path.stat().st_size if driver.state_path.exists() else None,
                   environment=env)  # fmt: skip
     if not throughput_only:

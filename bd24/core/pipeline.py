@@ -224,12 +224,15 @@ class Pipeline:
             self._warm_scores.append((self.minority_score(X), np.asarray(y)))  # before training on it
         self._learn(X, y)
 
-    def process(self, X: np.ndarray, y: np.ndarray) -> BatchResult:
-        """Predict, score, detect, update weights, replace, train: in this order."""
+    def process(self, X: np.ndarray, y: np.ndarray, votes: np.ndarray | None = None) -> BatchResult:
+        """Predict, score, detect, update weights, replace, train: in this order.
+
+        `votes` (follow-up F3): the members' votes on X, computed elsewhere (on Spark
+        executors) from these same members; None computes them here."""
         if self.batch_index == 0:
             raise RuntimeError("call warm_up() before process()")
         started, self._diagnosis_seconds = perf_counter(), 0.0
-        votes = self.predict_members(X)
+        votes = self.predict_members(X) if votes is None else votes
         predictions = self._decide(votes, X)
         t_predict = perf_counter()
         gmean = self.metrics.update(y, predictions)  # the evaluation: always against the true labels at once

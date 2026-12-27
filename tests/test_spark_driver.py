@@ -109,3 +109,45 @@ def test_a_kill_at_each_point_resumes_to_identical_predictions(tmp_path, stream,
     whole = StreamDriver(tmp_path / "whole", len(y), config("C"), BLOCK, WARMUP_BLOCKS)
     feed(whole, X, y, batches)
     assert events == [(e["type"], e["row"]) for e in whole.state["pipeline"].events]
+
+
+# ---------------------------------------------------------------- follow-up F3: votes from executors
+
+
+def feed_with_votes(driver, X, y, batches, corrupt=False):
+    """As Spark does in --distributed mode: votes from the members as they stand when
+    the micro-batch arrives, in the micro-batch's (shuffled) row order."""
+    for i, rows in enumerate(batches):
+        votes = None
+        if driver.scoring_next():
+            votes = np.stack([m.predict(X[rows]) for m in driver.state["pipeline"].members]).astype(np.int64)
+            if corrupt:
+                votes = 1 - votes
+        driver.on_rows(rows.astype(np.int64), y[rows], X[rows], i, 0.0, {}, votes=votes)
+
+
+def aligned(n, block=BLOCK, seed=0):
+    rng = np.random.default_rng(seed)
+    return [rng.permutation(np.arange(s, min(n, s + block))) for s in range(0, n, block)]
+
+
+def test_executor_votes_give_identical_predictions_and_count_fallbacks(tmp_path, stream):
+    X, y, reference = stream
+    driver = StreamDriver(tmp_path / "a", len(y), config("C"), BLOCK, WARMUP_BLOCKS, distributed=True)
+    feed_with_votes(driver, X, y, aligned(len(y)))
+    assert driver.done and np.array_equal(driver.predictions(), reference.astype(np.int8))
+    # 8 scored blocks: 7 full ones from the executors, the last 500-row block on the driver
+    assert (driver.state["executor_blocks"], driver.state["fallback_blocks"]) == (7, 1)
+
+    irregular = StreamDriver(tmp_path / "b", len(y), config("C"), BLOCK, WARMUP_BLOCKS, distributed=True)
+    feed_with_votes(irregular, X, y, micro_batches(len(y)))
+    assert np.array_equal(irregular.predictions(), reference.astype(np.int8))
+    assert irregular.state["executor_blocks"] + irregular.state["fallback_blocks"] == 8
+    assert irregular.state["fallback_blocks"] >= 7  # misaligned micro-batches fall back to the driver
+
+
+def test_executor_votes_are_really_used(tmp_path, stream):
+    X, y, reference = stream
+    driver = StreamDriver(tmp_path, len(y), config("C"), BLOCK, WARMUP_BLOCKS, distributed=True)
+    feed_with_votes(driver, X, y, aligned(len(y)), corrupt=True)
+    assert not np.array_equal(driver.predictions(), reference.astype(np.int8))

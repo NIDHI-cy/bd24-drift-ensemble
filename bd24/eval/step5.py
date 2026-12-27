@@ -197,9 +197,9 @@ def parity_runs() -> None:
 MAX_GAP_S = 60  # a longer pause between micro-batches means the machine slept or stalled: the timings are void
 
 
-def largest_gap(name) -> float:
+def largest_gap(name, runs: Path = RUNS) -> float:
     """Longest pause between the end of one micro-batch and the start of the next, in seconds."""
-    path = RUNS / name / "timings.jsonl"
+    path = runs / name / "timings.jsonl"
     if not path.exists():
         return 0.0
     t = [json.loads(line) for line in open(path)]
@@ -283,9 +283,9 @@ def load_progress(folder: Path) -> dict:
     return out
 
 
-def summarize(result: dict) -> dict:
+def summarize(result: dict, folder: Path | None = None) -> dict:
     """Throughput and latency of one run from its per-micro-batch timings and Spark's progress events."""
-    folder = RUNS / result["run"]
+    folder = folder or RUNS / result["run"]
     timings = [json.loads(line) for line in open(folder / "timings.jsonl")]
     save_of = {t["batch_id"]: n.get("previous_save_s") for t, n in zip(timings, timings[1:])}  # each record holds the previous save
     scored = [t for t in timings if t.get("scored") and not t.get("skipped_batch")]
