@@ -4,7 +4,7 @@ An online ensemble for imbalanced data streams. Members are replaced when a drif
 
 - **Results:** `docs/RESULTS_STEP3.md` (synthetic streams), `docs/RESULTS_STEP4.md` (real data), `docs/RESULTS_STEP5.md` (Kafka + Spark), `docs/RESULTS_FOLLOWUP.md` (follow-ups F1-F3), `docs/LIMITATIONS.md`.
 - **Design:** `docs/ARCHITECTURE.md`. Plans were written before each run: `docs/*PLAN*.md`.
-- **Audit:** `docs/AUDIT.md`.
+- **Audit and reproducibility:** `docs/APPENDIX_REPRODUCIBILITY.md` (summary, for the report), `docs/AUDIT.md` (full audit and fix log).
 - **Viva demo:** `docs/DEMO.md`.
 
 ## 1. Install (Windows 11 or Linux, Python 3.10)
@@ -39,7 +39,7 @@ $env:OMP_NUM_THREADS = "1"
 python -m pytest -q
 ```
 
-The tests use small synthetic data and need neither the datasets nor Docker. Expect 225 passed, 1 skipped. The skipped test needs PySpark and runs inside the Spark image (step 7).
+The tests use small synthetic data and need neither the datasets nor Docker. Expect 230 passed, 1 skipped. The skipped test needs PySpark and runs inside the Spark image (step 7).
 
 ## 4. Step 3: synthetic streams
 
@@ -65,6 +65,7 @@ python -m bd24.eval.followup f1-build; python -m bd24.eval.followup f1-tune; pyt
 python -m bd24.eval.followup f1-report; python -m bd24.eval.followup f1-figure
 python -m bd24.eval.followup f2-check; python -m bd24.eval.followup f2-run       # f2-run: about 5 hours
 python -m bd24.eval.followup f2-report; python -m bd24.eval.followup f2-bursts
+python -m bd24.eval.followup f2-r7-change   # C at k > 0 after the audit fix R7, against the runs before it
 ```
 
 ## 7. Kafka + Spark pipeline (Step 5 and follow-up F3)
@@ -105,7 +106,7 @@ python -c "from bd24.eval.final import report, FINAL_SEEDS, REHEARSAL_SEEDS; fro
 python -m bd24.eval.pilot report
 python -m bd24.eval.realdata report pilot; python -m bd24.eval.realdata report full
 python -m bd24.eval.step5 report
-python -m bd24.eval.followup f1-report; python -m bd24.eval.followup f1-figure; python -m bd24.eval.followup f2-report; python -m bd24.eval.followup f2-bursts
+python -m bd24.eval.followup f1-report; python -m bd24.eval.followup f1-figure; python -m bd24.eval.followup f2-report; python -m bd24.eval.followup f2-bursts; python -m bd24.eval.followup f2-r7-change
 python -m bd24.eval.followup_f3 report
 git status results                # see docs/AUDIT.md for the expected result
 python scripts/audit_numbers.py   # checks the numbers in the docs against results/

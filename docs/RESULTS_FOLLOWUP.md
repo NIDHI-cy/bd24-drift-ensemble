@@ -103,6 +103,7 @@ Plan: `docs/FOLLOWUP_PLAN.md` (F2, with C at 1:20 added before any run). Full ta
 - **Credit card: practically no change.** At most a few thousand rows of about 190,000 change, and no metric moves by more than 0.007 in any replay.
 - **CIC thinned: small in the median, large in single replays at k = 50,000.** The median change is +0.002 in G-mean at both delays. At k = 50,000 one replay falls by 0.21 and another rises by 0.11. Replacement counts stay close to the old ones (at k = 50,000 a median of 16, against 17 before).
 - **Effects on the tables.** At k = 10,000, C's median G-mean on cic_thinned falls from 0.865 to 0.834. That is mostly one replay (seed 112: 0.876 to 0.834) moving across a gap in the middle of the distribution; its paired change against k = 0 moves only from −0.108 to −0.117. At k = 50,000, C's drop against k = 0 is −0.454 instead of −0.472, and its lead over KF50 is +0.112 instead of +0.089.
+- **Individual replays at k = 50,000 on cic_thinned are not reliable.** A small implementation detail, which members' weights a delayed batch updates, moved single replays by −0.21 to +0.11 G-mean, while the median moved by +0.002. Each replay's result there is highly sensitive to small differences, so only the medians and the paired counts (replays higher / lower) should be relied on, not single replays or the extremes of the ranges.
 - **No conclusion changes.** The delay still hurts every method badly on CIC thinned and mainly precision on credit card. The C vs KF50 ranking is unchanged at every k, and A and C still behave alike.
 
 **Does the C vs KF50 ranking change as k grows?**
@@ -117,6 +118,7 @@ Plan: `docs/FOLLOWUP_PLAN.md` (F2, with C at 1:20 added before any run). Full ta
 - **A against C:** as at k = 0, drift handling makes no practical difference at any delay.
 
 **Limits.**
+- On cic_thinned at k = 50,000, single replays are highly sensitive to small implementation details (the R7 fix moved them by −0.21 to +0.11 G-mean), so only medians and paired counts should be relied on.
 - One delay applies to every row. Real label delays vary, and fraud labels can take weeks.
 - Only three values of k were tested.
 - F2 covers credit_control and cic_thinned only.
