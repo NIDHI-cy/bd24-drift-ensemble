@@ -167,12 +167,16 @@ def f1_final() -> None:
 
 
 def spread(v, digits=3):
+    """Median [min, max]; values that are NaN (undefined) are left out, and then the
+    number kept is shown (audit R10)."""
     v = np.asarray(v, float)
+    total = len(v)
     v = v[~np.isnan(v)]
     if not len(v):
         return "-"
     f = f"{{:.{digits}f}}"
-    return f"{f.format(np.median(v))} [{f.format(v.min())}, {f.format(v.max())}]"
+    kept = f" ({len(v)} of {total})" if len(v) < total else ""
+    return f"{f.format(np.median(v))} [{f.format(v.min())}, {f.format(v.max())}]{kept}"
 
 
 def f1_report() -> None:
@@ -388,7 +392,7 @@ def f2_run() -> None:
     tasks = f2_tasks()
     run_f2_tasks(tasks)
     f2_verify(tasks)
-    errors = [t for t in tasks if pickle.load(open(f2_path(*t), "rb"))["error"]]
+    errors = [t for t in tasks if not finished(f2_path(*t))]
     if errors:
         raise SystemExit(f"{len(errors)} runs failed, first: {errors[0]}")
     print("F2 runs complete", flush=True)
