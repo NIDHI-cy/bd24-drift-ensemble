@@ -113,3 +113,9 @@ It was tested end to end twice, the second time after silencing Spark's startup 
 |---|---|---|---|---|---|---|---|
 | 1 | 60 s | 50,000 rows in 21.2 s (2,361 rows/s) | median 434 ms, p95 1,375 ms | 4 (2 drift, 2 ratio) | 2 | predictions, alarms and replacements identical | 0 |
 | 2 | 51 s | 50,000 rows in 20.6 s (2,431 rows/s) | median 342 ms, p95 1,033 ms | 4 (2 drift, 2 ratio) | 2 | identical | 0 |
+
+## 5. Fixes (approved 2026-12-27)
+
+Fixed in the approved order, one commit per group. R10 and R12-R14 are left as they are unless noted.
+
+1. **R1, alarm counts.** Every table and runs CSV that showed alarms now shows drift alarms and class-ratio alarms separately (Step 4 pilot and full, Step 5 parity and restart, F1 and F2 runs CSVs); `blocks_with_alarm` became `blocks_with_drift_alarm`. No rerun was needed. The ratio detector sees only the labels, so its alarm rows were recomputed from each replay's labels (`realdata.split_alarms`). Every recomputed ratio alarm was found among the saved alarm rows, and the rest are the drift alarms. On replay 100 this gives exactly the audit rerun's split (cic_natural 725 + 119, cic_thinned 77 + 10, credit_control 2 + 2). Every other column of every regenerated table is unchanged. C on cic_natural over the 15 replays: median 111 drift alarms (105-124), 723 ratio alarms (715-735) and 105 replacements (97-113). The CIC natural explanation (RESULTS_STEP4.md, LIMITATIONS.md items 7 and future work 3) now uses this split. The pilot CSV was regenerated with it, which also removes its stale columns.

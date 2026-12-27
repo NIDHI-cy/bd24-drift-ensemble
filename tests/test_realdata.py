@@ -23,6 +23,28 @@ def test_rates_and_blocks():
     assert blocks["z"]["window_gmean"] == 1.0  # one flow, no benign rows inside
 
 
+@pytest.mark.parametrize("delay", [0, 3_000])
+def test_alarms_split_into_drift_and_ratio_as_the_pipeline_logged_them(tmp_path, monkeypatch, delay):
+    """Audit R1: the split from labels alone matches the kinds in the event log."""
+    from bd24.core.pipeline import Config, VARIANTS
+    from bd24.runners.local import run
+    from test_runner import drifting
+
+    monkeypatch.setattr(rd, "DATA", tmp_path)  # the ratio-alarm cache
+    X, y, _ = drifting(n=20_000, ratio=0.05)
+    y[12_000:16_000] = np.where(np.arange(4_000) % 4 == 0, 1, y[12_000:16_000])  # a ratio shift
+    result = run(X, y, Config(**VARIANTS["C"], label_delay=delay), batch_size=1000, warmup_batches=5)
+    alarms = [e for e in result.events if e["type"] == "alarm"]
+    record = dict(stream="s", variant="C", method="C", seed=0, delay=delay, alarms=[e["row"] for e in alarms])
+    drift, ratio = rd.split_alarms(record, y, 5_000)
+    assert sorted(drift) == sorted(e["row"] for e in alarms if e["kind"] == "error")
+    assert sorted(ratio) == sorted(e["row"] for e in alarms if e["kind"] == "ratio")
+    assert ratio and drift
+    assert rd.split_alarms(record | dict(variant="A", method="A", alarms=[]), y, 5_000) == ([], [])
+    with pytest.raises(ValueError):  # a ratio alarm missing from the log is an error
+        rd.split_alarms(record | dict(alarms=drift), y, 5_000)
+
+
 def test_benign_stretches_are_whole_batches_without_attacks(monkeypatch):
     monkeypatch.setattr(rd, "BATCH", 4)
     y = np.array([0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0])

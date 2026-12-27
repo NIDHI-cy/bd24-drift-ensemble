@@ -9,7 +9,7 @@ Step 5 makes no accuracy claims. It checks that the streaming system gives the s
 ## Correctness
 
 - **Parity: 115 of 115 runs identical to Step 4.** The 60 main runs (C, A and H on all five streams of replays 0, 100, 101 and 102, `local[1]`) match the saved Step 4 predictions on every row, with alarms and replacements at the same rows. So do the 55 other runs with 1,000-row blocks (`local[2]`, `local[4]`, no state saving, live, restarted). Step 4 ran on Windows with Python 3.10.0 and the Spark job on Linux with Python 3.10.12; no floating-point difference appeared.
-- **Restart: passed at all four hard-kill points.** C on cic_natural, replay 0 (1,843 micro-batches, 843 alarms, 108 replacements), killed with `docker kill` (SIGKILL) inside a micro-batch, right after the 20th replacement, halfway through writing the state file, and after the save but before Spark's commit. Each resumed run: 0 of 1,842,246 rows differing from the uninterrupted run, same alarm and replacement rows; the batch Spark delivered again was skipped by its ID only in the last case, as it should be.
+- **Restart: passed at all four hard-kill points.** C on cic_natural, replay 0 (1,843 micro-batches, 843 alarms: 119 drift and 724 class-ratio; 108 replacements), killed with `docker kill` (SIGKILL) inside a micro-batch, right after the 20th replacement, halfway through writing the state file, and after the save but before Spark's commit. Each resumed run: 0 of 1,842,246 rows differing from the uninterrupted run, same alarm and replacement rows; the batch Spark delivered again was skipped by its ID only in the last case, as it should be.
 
 ## Speed (median [min, max] over replays 100-102, `local[1]`, 1,000-row micro-batches)
 

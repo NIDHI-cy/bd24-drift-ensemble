@@ -33,7 +33,7 @@ from bd24.core.pipeline import Config
 from bd24.data.datasets import credit_drift_row, first_appearance, load_cicids2017, load_creditcard, thin_attacks
 from bd24.data.drift import DriftEvent, apply_concept
 from bd24.data.prepare import Preparer
-from bd24.eval.experiment import DATA, settings_for
+from bd24.eval.experiment import DATA, SETTINGS, settings_for
 from bd24.runners.local import run
 
 BATCH = 1_000
@@ -298,6 +298,50 @@ def benign_stretches(y, warm: int) -> np.ndarray:
     return mask
 
 
+def ratio_alarm_rows(y: np.ndarray, warm: int) -> list[int]:
+    """Rows of the class-ratio alarms of any run with a detector on this replay.
+
+    The ratio detector sees only the labels of the scored rows, one by one, so its
+    alarms are the same for every variant and can be recomputed without a rerun.
+    Cached in BD24_DATA/ratio_alarms, keyed by the labels and the warm-up."""
+    from bd24.core.detectors import RatioDetector
+    import hashlib
+
+    y = np.ascontiguousarray(y, dtype=np.int64)
+    path = DATA / "ratio_alarms" / f"{hashlib.sha1(y.tobytes()).hexdigest()[:20]}_{warm}.json"
+    if path.exists():
+        return json.loads(path.read_text())
+    rows = [a.row for a in RatioDetector(1).update(np.arange(warm, len(y)), y[warm:])]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    save_atomic(path, lambda f: f.write(json.dumps(rows).encode()))
+    return rows
+
+
+def split_alarms(record: dict, y: np.ndarray, warm: int) -> tuple[list[int], list[int]]:
+    """(drift alarm rows, class-ratio alarm rows) of a run.
+
+    Runs record both kinds as "alarm" events. Only drift (error) alarms clear rows or
+    replace members; ratio alarms are only logged. Every recomputed ratio alarm must
+    be among the recorded alarms, except in the last rows whose labels never reached
+    a delayed run (follow-up F2)."""
+    method = record.get("method") or record["variant"]
+    if not (method in SETTINGS and SETTINGS[method].get("detector")):
+        return list(record["alarms"]), []  # no ratio detector: fixed-schedule alarms (E) or none
+    left = {}
+    for row in record["alarms"]:
+        left[row] = left.get(row, 0) + 1
+    ratio = []
+    unlabelled_from = len(y) - record.get("delay", 0) - BATCH
+    for row in ratio_alarm_rows(y, warm):
+        if left.get(row):
+            left[row] -= 1
+            ratio.append(row)
+        elif row < unlabelled_from:
+            raise ValueError(f"ratio alarm at row {row} missing from {record['stream']} {record['variant']} {record['seed']}")
+    drift = sorted(row for row, n in left.items() for _ in range(n))
+    return drift, ratio
+
+
 def score_run(meta: dict, record: dict) -> dict:
     y, p, warm = meta["y"].astype(int), record["predictions"].astype(int), meta["warmup"]
     scored = np.arange(len(y)) >= warm
@@ -314,13 +358,15 @@ def score_run(meta: dict, record: dict) -> dict:
         first = rates(p, y, scored & meta["first"])
         row |= {f"first_{k}": v for k, v in first.items()}
         row |= {f"recall[{k}]": b["recall"] for k, b in blocks.items()}
-        alarms = np.asarray(record["alarms"])
+    drift_alarms, ratio_alarms = split_alarms(record, y, warm)
+    if meta["stream"].startswith("cic"):
+        alarms = np.asarray(drift_alarms)
         found = [((alarms >= b["first_row"]) & (alarms < b["window_end"])).any() for b in blocks.values()]
-        row["blocks_with_alarm"] = f"{sum(found)}/{len(found)}"
+        row["blocks_with_drift_alarm"] = f"{sum(found)}/{len(found)}"
     if meta["stream"] in CONTROL or meta["stream"] in CONTROL.values():
         row |= drift_scores(p, y, meta["drift_row"], warm)
     seconds = record["batch_seconds"]
-    row |= dict(alarms=len(record["alarms"]), replacements=len(record["replacements"]),
+    row |= dict(drift_alarms=len(drift_alarms), ratio_alarms=len(ratio_alarms), replacements=len(record["replacements"]),
                 total_seconds=record["total_seconds"], initial_seconds=record["initial_seconds"],
                 retrain_seconds=record["retrain_seconds"], rows_per_second=int(scored.sum()) / record["total_seconds"],
                 ms_per_batch=1000 * float(seconds.mean()), ms_per_batch_p95=1000 * float(np.percentile(seconds, 95)),
@@ -488,8 +534,8 @@ def tables(rows: list[dict], folder: Path, seeds) -> str:
                     + (f" Drift at row {meta['drift_row']:,}, features {meta['drift_features']}, cosine {meta['cosine']:.2f}." if meta.get("injected") else "")]  # fmt: skip
             main = ["prequential_gmean", "positive_recall", "fpr"]
             if stream.startswith("cic"):
-                main += ["post_drift_gmean", "fpr_benign_stretches", "first_gmean", "first_recall", "first_fpr", "blocks_with_alarm"]
-            main += ["alarms", "replacements"]
+                main += ["post_drift_gmean", "fpr_benign_stretches", "first_gmean", "first_recall", "first_fpr", "blocks_with_drift_alarm"]
+            main += ["drift_alarms", "ratio_alarms", "replacements"]
             out += table("Scores", main, subset)
             if stream in CONTROL:
                 control = {r["variant"]: r for r in rows if r["stream"] == CONTROL[stream]}
@@ -590,7 +636,7 @@ def full_tables(rows: list[dict], folder: Path, seeds) -> str:
         cols = ["prequential_gmean", "positive_recall", "fpr"]
         if stream.startswith("cic"):
             cols += ["post_drift_gmean", "fpr_benign_stretches", "first_gmean", "first_recall", "first_fpr"]
-        cols += ["alarms", "replacements"]
+        cols += ["drift_alarms", "ratio_alarms", "replacements"]
         out += table("Scores", ["Variant", *cols], ["| " + v + " | " + " | ".join(spread(get(v, c)) for c in cols) + " |" for v in variants])
         for metric in headline(stream):
             lines = []

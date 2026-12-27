@@ -35,7 +35,7 @@
 | FPR in benign stretches | lower | FPR over scored batches with no attack |
 | First-appearance scores | as above | the same recall, FPR and G-mean on rows whose features and label have not occurred earlier in the replay |
 | Per-block attack recall | higher | recall over all scored flows of one attack type |
-| Alarms, replacements | neither | counts of detector alarms and member replacements: descriptive, not a score |
+| Drift alarms, ratio alarms, replacements | neither | counts of drift alarms (the per-class error detectors; only these clear rows or replace members), class-ratio alarms (logged only) and member replacements: descriptive, not a score. The split was added after the audit (`docs/AUDIT.md`, R1), from the saved alarm rows and the replays' labels, without rerunning; earlier versions reported the two kinds together as "alarms" |
 | G-mean before and after the drift | higher | G-mean over the 100 positives before the drift row, and over the 100 after it |
 | Lost to drift | lower | control's G-mean after the drift row minus the injected stream's (same replay, same rows); negative means the injected stream did better |
 | Positives to recover | lower | positives after the drift until the G-mean over the latest 50 positives (and the benign rows among them) is back at 95% of the run's own pre-drift level, having fallen below it; "no drop" if it never fell below |
@@ -98,7 +98,7 @@ The gap is small on credit card, where one concept holds throughout, and large w
 - **CIC natural:** C is **worse** than A in all 15 replays. Prequential G-mean is -0.002 [-0.004, -0.001]; post-drift G-mean is -0.062 [-0.119, -0.003].
 
 **Limitation behind the CIC natural result** (reported as found, not retuned):
-- **The cause:** the detectors were designed and fixed for rare minorities (Step 3: 0.2-1%). CIC natural has 24% attacks, which arrive in bursts as each attack type starts and stops. The detectors read every burst as drift: about 840 alarms per replay (823-853 for C), and C replaces members about 105 times.
+- **The cause:** the detectors were designed and fixed for rare minorities (Step 3: 0.2-1%). CIC natural has 24% attacks, which arrive in bursts as each attack type starts and stops. C's per-class error detectors raise a median of 111 drift alarms per replay (105-124) for 14 attack types, and C replaces members a median of 105 times (97-113): almost every drift alarm leads to a replacement. The class-ratio detector adds a median of 723 alarms (715-735), which are only logged and replace nothing. (An earlier version reported both kinds together as "about 840 alarms"; see `docs/AUDIT.md`, R1.)
 - **The damage:** each replacement throws away members that had learned earlier attack types. For example, median recall on DoS Slowhttptest is 0.59 for C against 0.79 for A.
 - **Supporting comparisons:**
   - C minus H (same detectors, no replacement) is -0.055 in post-drift G-mean, C lower in 13 of 15.

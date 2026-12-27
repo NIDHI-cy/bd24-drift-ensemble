@@ -331,6 +331,24 @@ def summarize(result: dict, folder: Path | None = None) -> dict:
     return row
 
 
+def alarm_split(stream: str, variant: str, seed: int, alarms: int) -> tuple[int, int]:
+    """(drift, class-ratio) alarm counts of a run whose alarm rows equal the saved Step 4
+    run's (checked by parity): split from that run's alarm rows and the replay's labels."""
+    import pickle
+
+    from bd24.eval.realdata import load_meta, split_alarms
+    from bd24.runners.producer import replay_folder
+
+    folder = replay_folder(seed)
+    with open(folder / "runs" / f"{stream}_{variant}_{seed}.pkl", "rb") as f:
+        record = pickle.load(f)
+    meta = load_meta(folder, stream, seed)
+    drift, ratio = split_alarms(record, meta["y"].astype(np.int64), meta["warmup"])
+    if len(drift) + len(ratio) != alarms:
+        raise SystemExit(f"alarm count of {stream} {variant} {seed} differs from Step 4: {alarms} against {len(drift) + len(ratio)}")
+    return len(drift), len(ratio)
+
+
 def report() -> None:
     results = [json.loads(p.read_text()) for p in sorted(RUNS.glob("*/result.json"))]
     main = [r for r in results if not r.get("read_only")]
@@ -339,8 +357,10 @@ def report() -> None:
     for r in main:
         if "parity" in r and r["block"] == 1000 and r["run"] == name_of(r["stream"], r["variant"], r["seed"]):
             p = r["parity"]
+            drift, ratio = alarm_split(r["stream"], r["variant"], r["seed"], p["alarms"]) if p["alarms_identical"] else (None, None)
             rows.append(dict(seed=r["seed"], stream=r["stream"], variant=r["variant"], rows=p["rows"], rows_differing=p["rows_differing"],
-                             identical=p["identical"], alarms=p["alarms"], alarms_identical=p["alarms_identical"],
+                             identical=p["identical"], alarms=p["alarms"], drift_alarms=drift, ratio_alarms=ratio,
+                             alarms_identical=p["alarms_identical"],
                              replacements=p["replacements"], replacements_identical=p["replacements_identical"]))  # fmt: skip
     parity = pd.DataFrame(rows).sort_values(["seed", "stream", "variant"])
     parity.to_csv("results/step5_parity.csv", index=False)
@@ -352,8 +372,10 @@ def report() -> None:
              f"replacement rows identical: {int(parity.replacements_identical.sum())}.",
              f"Every other run with 1,000-row blocks (local[2] and local[4], no state saving, live, restarted) was checked the same way: "
              f"{sum(parity_ok(r) for r in other)} of {len(other)} identical.", "",
-             "| Seed | Stream | Variant | Rows | Rows differing | Alarms (same rows) | Replacements (same rows) |", "|---|---|---|---|---|---|---|"]  # fmt: skip
-    lines += [f"| {r.seed} | {r.stream} | {r.variant} | {r.rows:,} | {r.rows_differing} | {r.alarms} ({'yes' if r.alarms_identical else 'NO'}) "
+             "Alarms are split into drift alarms (per-class error detectors; only these clear rows or replace members) and "
+             "class-ratio alarms (logged only), from the alarm rows of the identical Step 4 run and the replay's labels.", "",
+             "| Seed | Stream | Variant | Rows | Rows differing | Alarms: drift + ratio (same rows) | Replacements (same rows) |", "|---|---|---|---|---|---|---|"]  # fmt: skip
+    lines += [f"| {r.seed} | {r.stream} | {r.variant} | {r.rows:,} | {r.rows_differing} | {r.drift_alarms:.0f} + {r.ratio_alarms:.0f} ({'yes' if r.alarms_identical else 'NO'}) "
               f"| {r.replacements} ({'yes' if r.replacements_identical else 'NO'}) |" for r in parity.itertuples()]  # fmt: skip
     Path("results/step5_parity.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -369,8 +391,10 @@ def report() -> None:
 
     if (STEP5 / "restart.json").exists():
         restart = json.loads((STEP5 / "restart.json").read_text())
+        drift, ratio = alarm_split(RESTART["stream"], RESTART["variant"], RESTART["seed"], restart[0]["alarms"])
         lines = ["# Step 5 restart test: hard kills of the Spark container", "",
-                 "C on cic_natural, replay seed 0 (1,843 micro-batches, 843 alarms, 108 replacements). Each run was killed once with "
+                 f"C on cic_natural, replay seed 0 (1,843 micro-batches, {drift + ratio} alarms: {drift} drift and {ratio} class-ratio alarms; "
+                 "108 replacements). Each run was killed once with "
                  "`docker kill` (SIGKILL, no clean-up) at the point shown, then started again with the same Spark checkpoint and saved model state. "
                  "Pass: predictions identical to the uninterrupted run on every row, alarms and replacements at the same rows, and the batch "
                  "delivered again skipped exactly when its state had already been saved (after_save).", "",
@@ -378,10 +402,10 @@ def report() -> None:
                  "**replacement** = right after the micro-batch with the 20th replacement was processed, before anything was written; "
                  "**save** = halfway through writing the state file (the temporary file is left half-written); "
                  "**after_save** = after the state was saved and before Spark committed the batch, so Spark delivers it again.", "",
-                 "| Kill point | Killed in micro-batch | Restarts | Batches skipped on restart | Rows | Rows differing | Alarms (same rows) | Replacements (same rows) | Result |",
+                 "| Kill point | Killed in micro-batch | Restarts | Batches skipped on restart | Rows | Rows differing | Alarms: drift + ratio (same rows) | Replacements (same rows) | Result |",
                  "|---|---|---|---|---|---|---|---|---|"]  # fmt: skip
         lines += [f"| {r['point']} | {r['killed_in_micro_batch']:,} | {r['restarts']} | {r['batches_skipped_on_restart']} | {r['rows']:,} "
-                  f"| {r['rows_differing_from_uninterrupted']} | {r['alarms']} ({'yes' if r['alarms_identical'] else 'NO'}) "
+                  f"| {r['rows_differing_from_uninterrupted']} | {drift} + {ratio} ({'yes' if r['alarms_identical'] and r['alarms'] == drift + ratio else 'NO'}) "
                   f"| {r['replacements']} ({'yes' if r['replacements_identical'] else 'NO'}) | {'passed' if r['passed'] else 'FAILED'} |" for r in restart]  # fmt: skip
         Path("results/step5_restart.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
