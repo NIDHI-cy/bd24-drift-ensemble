@@ -40,7 +40,14 @@ Order: F1, then F2, then F3 (only if time allows). Commit after each. Seeds: 0-7
 
 - **Design:** in each micro-batch the members are broadcast from the driver (`sparkContext.broadcast`, refreshed after every update; the previous broadcast is released), and the micro-batch's rows are scored on the executors with `mapInPandas`, giving every member's vote per row. The driver collects the votes with their row numbers and passes them to the unchanged pipeline step in place of computing them itself. Training, detectors and weights stay on the driver. A micro-batch that does not line up with one 1,000-row block falls back to scoring on the driver (counted and reported).
 - **Parity:** C, replay 0, all five streams, against Step 4, row for row (predictions, alarms, replacements). **If any row differs, stop and report.**
-- **Throughput:** C at `local[1]`, `local[2]` and `local[4]`, replays 100-102 of credit_control, cic_thinned and cic_natural, with the Step 5 definitions; compared with Step 5's driver-mode runs. Kafka is started again for F3 and shut down afterwards.
+- ~~Throughput: C at `local[1]`, `local[2]` and `local[4]`, replays 100-102 of credit_control, cic_thinned and cic_natural.~~ Reduced on 2026-12-27, before any F3 run; see below.
+- **Throughput (reduced, approved 2026-12-27):**
+  - Runs: C on replay 100 only, for credit_control, cic_thinned and cic_natural, at `local[1]`, `local[2]` and `local[4]`: 9 runs.
+  - Settings: the Step 5 definitions and settings (1,000-row micro-batches, state saving on, not live).
+  - Comparison: each run against Step 5's driver-mode run on the same replay, stream and core count. The table shows throughput (rows/s), median and p95 trigger time, and the ratio of distributed to driver mode.
+  - Kafka is started again for F3 and shut down afterwards.
+- **Driver fallback:** the number of micro-batches scored on the driver instead of the executors is counted in every run, parity and throughput, and reported.
+- **Reporting:** the result is reported whatever it is, including if distributed scoring is slower than driver mode. In Step 5, scoring took about 4 ms of a roughly 200 ms micro-batch, so a slowdown is the expected outcome.
 
 ## Correctness checks (a failure stops the work)
 
@@ -57,4 +64,4 @@ Order: F1, then F2, then F3 (only if time allows). Commit after each. Seeds: 0-7
 | F2 code and tests | label-delay queue in the pipeline, delay in KF50 | about 1-2 hours |
 | F2 runs | 30 KF50 runs on CIC thinned at about 500 s dominate; about 20,000 CPU-seconds in all (C at 1:20 adds 45 credit runs, about 10 minutes) | about 3 hours |
 | F3 code and tests | broadcast and `mapInPandas` scoring | about 2 hours |
-| F3 runs | parity on 5 streams (about 1 hour); 27 throughput runs (about 3-5 hours) | about 4-6 hours |
+| F3 runs | parity on 5 streams (about 1 hour); 9 throughput runs (reduced; about 1-2 hours) | about 2-3 hours |
