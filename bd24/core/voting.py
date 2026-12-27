@@ -20,14 +20,18 @@ class MemberRecalls:
         self._hits = np.zeros((n_members, n_classes))
         self._seen = np.zeros((n_members, n_classes))
 
-    def update(self, votes: np.ndarray, y: np.ndarray) -> None:
-        """`votes` has one row per member and one column per record, in order."""
+    def update(self, votes: np.ndarray, y: np.ndarray, members: np.ndarray | None = None) -> None:
+        """`votes` has one row per member and one column per record, in order.
+
+        `members` (follow-up F2): a boolean mask of the members to update; the
+        others keep their state. None updates all."""
+        rows = slice(None) if members is None else np.asarray(members, dtype=bool)
         for c in range(self._hits.shape[1]):
-            hits = votes[:, y == c] == c
+            hits = votes[rows][:, y == c] == c
             k = hits.shape[1]
             fade = self.fading[c] ** np.arange(k - 1, -1, -1)
-            self._hits[:, c] = self._hits[:, c] * self.fading[c] ** k + hits @ fade
-            self._seen[:, c] = self._seen[:, c] * self.fading[c] ** k + fade.sum()
+            self._hits[rows, c] = self._hits[rows, c] * self.fading[c] ** k + hits @ fade
+            self._seen[rows, c] = self._seen[rows, c] * self.fading[c] ** k + fade.sum()
 
     def restart(self, members: list[int], strength: float) -> None:
         """Give new members the survivors' average recall, worth `strength` records.

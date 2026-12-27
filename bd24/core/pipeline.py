@@ -248,10 +248,12 @@ class Pipeline:
                 self._predicted_end = self.next_row
             first = self._predicted_end
             self._predicted_end += len(y)
-            self._pending.append((X, y, votes, predictions, agreement))
+            voters = [m.member_id for m in self.members]  # a later replacement must not inherit these votes
+            self._pending.append((X, y, votes, predictions, agreement, voters))
             learned = dict.fromkeys(("detect", "weights", "replace", "train"), 0.0)
             while self._pending and self.next_row + len(self._pending[0][1]) + delay <= self._predicted_end:
-                for k, v in self._absorb(*self._pending.popleft(), self._known_metrics).items():
+                *batch, voters = self._pending.popleft()
+                for k, v in self._absorb(*batch, self._known_metrics, voters).items():
                     learned[k] += v
         ended = perf_counter()
         seconds = ended - started - self._diagnosis_seconds
@@ -260,9 +262,16 @@ class Pipeline:
         self.batches.append(dict(row=int(first), agreement=agreement, seconds=seconds, stages=stages))
         return BatchResult(predictions, gmean, self.metrics.recalls, agreement)
 
-    def _absorb(self, X, y, votes, predictions, agreement, metrics) -> dict:
-        """Detect, update weights, replace, train: everything that needs the labels."""
+    def _absorb(self, X, y, votes, predictions, agreement, metrics, voters=None) -> dict:
+        """Detect, update weights, replace, train: everything that needs the labels.
+
+        `voters` (follow-up F2): ids of the members that cast `votes`. A member
+        replaced since then did not vote on this batch, so its weights and ranking
+        are left alone, and the replacement log skips the batch."""
         started = perf_counter()
+        voted = None  # None: every current member voted on this batch
+        if voters is not None and [m.member_id for m in self.members] != voters:
+            voted = np.array([m.member_id == v for m, v in zip(self.members, voters)])
         if metrics is not self.metrics:  # follow-up F2: the G-mean the method may see
             metrics.update(y, predictions)
         rows = np.arange(self.next_row, self.next_row + len(y))
@@ -270,11 +279,11 @@ class Pipeline:
         if self.ratio_detector:
             alarms = alarms + self.ratio_detector.update(rows, y)
         t_detect = perf_counter()
-        self.recalls.update(votes, y)
-        self.ranking.update(votes, y)
+        self.recalls.update(votes, y, voted)
+        self.ranking.update(votes, y, voted)
         self.policy.observe(y, predictions, self.config.minority_label)
         t_weights = perf_counter()
-        if self._comparison:
+        if self._comparison and voted is None:
             with self._diagnosis():
                 if not self._comparison.update(votes, X, y):
                     self._comparison = None

@@ -8,6 +8,7 @@
     python -m bd24.eval.followup f2-run       # label delays, seeds 100-114 (about 3 hours)
     python -m bd24.eval.followup f2-report
     python -m bd24.eval.followup f2-bursts    # per-block recall on cic_thinned, from saved predictions only
+    python -m bd24.eval.followup f2-r7-change # C at k > 0: rerun after the audit fix R7 against before it
 
 Outputs: BD24_DATA/followup/ and results/followup_*. Runs are resumable: a run
 whose record exists is skipped.
@@ -288,8 +289,12 @@ F2_STREAMS = ("credit_control", "cic_thinned")
 F2_COST = {"KF50": 3, "C": 2, "A": 1}  # longest first, so the two workers finish together
 
 
-def f2_path(stream, variant, setting, k, seed) -> Path:
-    return FOLLOWUP / "runs" / "f2" / f"{stream}_{variant}_{setting}_k{k}_{seed}.pkl"
+def f2_path(stream, variant, setting, k, seed, before_fix=False) -> Path:
+    """C at k > 0 was rerun after the audit fix R7 (new members no longer take on the
+    weights of votes cast before they existed): those runs are in f2_r7/. The runs made
+    before the fix stay in f2/, for f2-r7-change only."""
+    folder = "f2_r7" if variant == "C" and k and not before_fix else "f2"
+    return FOLLOWUP / "runs" / folder / f"{stream}_{variant}_{setting}_k{k}_{seed}.pkl"
 
 
 def run_f2(task) -> str:
@@ -448,6 +453,41 @@ def f2_report() -> None:
     print("written results/followup_f2.md")
 
 
+def f2_r7_change() -> None:
+    """How much the audit fix R7 changed C at k > 0: rerun (f2_r7/) against before (f2/)."""
+    rows = []
+    for stream, variant, setting, k, seed in f2_tasks():
+        if variant != "C" or not k:
+            continue
+        meta = load_meta(STEP4_FULL, stream, seed)
+        runs = {}
+        for when, before in (("before", True), ("after", False)):
+            with open(f2_path(stream, variant, setting, k, seed, before_fix=before), "rb") as f:
+                runs[when] = pickle.load(f)
+            if runs[when]["error"]:
+                raise SystemExit(f"run failed: {f2_path(stream, variant, setting, k, seed, before_fix=before)}")
+        scores = {when: score_run(meta, r) for when, r in runs.items()}
+        rows.append(dict(stream=stream, setting=setting, delay=k, seed=seed,
+                         rows_differing=int((runs["before"]["predictions"] != runs["after"]["predictions"]).sum()),
+                         **{f"d_{m}": scores["after"][m] - scores["before"][m] for m in ("prequential_gmean", "positive_recall", "precision")},
+                         replacements_before=scores["before"]["replacements"], replacements_after=scores["after"]["replacements"]))  # fmt: skip
+    df = pd.DataFrame(rows)
+    df.to_csv("results/followup_f2_r7_change.csv", index=False)
+    out = ["# Follow-up F2: change made by the audit fix R7", "",
+           "C at k > 0, rerun after the fix (new members' recall weights and ranking are no longer updated with votes cast by the "
+           "members they replaced, on batches predicted before the replacement), against the runs made before it. "
+           "Seeds 100-114; median [min, max] over 15 replays; after − before (replays higher / lower).", "",
+           "| Stream | C at | k | Rows with a different prediction | G-mean | Recall | Precision | Replacements before → after (median) |",
+           "|---|---|---|---|---|---|---|---|"]  # fmt: skip
+    for (stream, setting, k), r in df.groupby(["stream", "setting", "delay"], sort=False):
+        cells = [f"{spread(r[f'd_{m}'], 4)} ({int((r[f'd_{m}'] > 1e-9).sum())} / {int((r[f'd_{m}'] < -1e-9).sum())})"
+                 for m in ("prequential_gmean", "positive_recall", "precision")]  # fmt: skip
+        out.append(f"| {stream} | {'1:1' if setting == 'R1' else '1:20'} | {k:,} | {spread(r.rows_differing, 0)} | " + " | ".join(cells)
+                   + f" | {r.replacements_before.median():.0f} → {r.replacements_after.median():.0f} |")  # fmt: skip
+    Path("results/followup_f2_r7_change.md").write_text("\n".join(out) + "\n", encoding="utf-8")
+    print("written results/followup_f2_r7_change.md, .csv")
+
+
 def f2_record(stream, variant, setting, k, seed) -> dict:
     """A saved F2 run; KF50 at k = 0 on seeds other than 100 is Step 4's run."""
     path = f2_path(stream, variant, setting, k, seed)
@@ -550,10 +590,10 @@ def f2_bursts() -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Follow-up experiments")
-    parser.add_argument("stage", choices=["f1-build", "f1-tune", "f1-final", "f1-report", "f1-figure", "f2-check", "f2-run", "f2-report", "f2-bursts"])
+    parser.add_argument("stage", choices=["f1-build", "f1-tune", "f1-final", "f1-report", "f1-figure", "f2-check", "f2-run", "f2-report", "f2-bursts", "f2-r7-change"])
     args = parser.parse_args()
     {"f1-build": f1_build, "f1-tune": f1_tune, "f1-final": f1_final, "f1-report": f1_report, "f1-figure": f1_figure,
-     "f2-check": f2_check, "f2-run": f2_run, "f2-report": f2_report, "f2-bursts": f2_bursts}[args.stage]()
+     "f2-check": f2_check, "f2-run": f2_run, "f2-report": f2_report, "f2-bursts": f2_bursts, "f2-r7-change": f2_r7_change}[args.stage]()
 
 
 if __name__ == "__main__":

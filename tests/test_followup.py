@@ -95,6 +95,42 @@ def test_no_label_is_used_before_delay_more_rows_were_predicted(monkeypatch):
     assert len(learned) == (len(y) - 5 * BLOCK - delay) // BLOCK  # the last `delay` rows are never learned
 
 
+def test_delayed_labels_update_the_weights_only_of_members_that_voted(monkeypatch):
+    """A batch predicted before a replacement carries the retired members' votes: its
+    labels must not update the new members' recall weights or ranking (audit R7)."""
+    from bd24.core.voting import MemberRecalls
+
+    X, y, _ = drifting(n=16_000)
+    p = Pipeline(config("C", label_delay=3 * BLOCK))
+    for start in range(0, 5 * BLOCK, BLOCK):
+        p.warm_up(X[start : start + BLOCK], y[start : start + BLOCK])
+    voted = []  # member ids at prediction time, one list per batch
+    predict = p.predict_members
+    monkeypatch.setattr(p, "predict_members", lambda X_: (voted.append([m.member_id for m in p.members]), predict(X_))[1])
+    updates = {id(p.recalls): [], id(p.ranking): []}  # per batch: (member ids now, positions whose state changed)
+    original = MemberRecalls.update
+
+    def spy(self, votes, y_, *args, **kw):
+        before = self._seen.copy()
+        original(self, votes, y_, *args, **kw)
+        if id(self) in updates:
+            updates[id(self)].append(([m.member_id for m in p.members], set(np.flatnonzero((self._seen != before).any(axis=1)))))
+
+    monkeypatch.setattr(MemberRecalls, "update", spy)
+    for start in range(5 * BLOCK, len(y), BLOCK):
+        p.process(X[start : start + BLOCK], y[start : start + BLOCK])
+    assert [e for e in p.events if e["type"] == "replacement"], "the stream must cause a replacement"
+    stale_batches = 0
+    for calls in updates.values():
+        assert len(calls) == len(voted) - 3  # the last 3 batches are never labelled
+        for (now, changed), then in zip(calls, voted):
+            stale = {i for i, (a, b) in enumerate(zip(now, then)) if a != b}
+            stale_batches += bool(stale)
+            assert not changed & stale
+            assert changed == set(range(len(now))) - stale  # every member that voted is updated
+    assert stale_batches  # the case was exercised
+
+
 def test_a_delay_longer_than_the_stream_freezes_the_model_after_the_warmup():
     X, y, _ = drifting(n=10_000)
     frozen = Pipeline(config("A"))
