@@ -31,7 +31,7 @@ from bd24.baselines.batch import run_batch
 from bd24.baselines.kdtree import KDTreeBaseline
 from bd24.core.pipeline import Config
 from bd24.eval.experiment import DATA, settings_for
-from bd24.eval.realdata import BATCH, FULL_SEEDS, build_stream, load_meta, peak_memory_gb, save_atomic, score_run
+from bd24.eval.realdata import BATCH, FULL_SEEDS, build_stream, finished, load_meta, peak_memory_gb, save_atomic, score_run
 from bd24.runners.local import run
 
 FOLLOWUP = DATA / "followup"
@@ -61,7 +61,7 @@ def run_method(task) -> str:
     """One variant with one follow-up setting on one replay; same record as Step 4."""
     kind, folder, stream, variant, setting, seed = task
     out = record_path(kind, stream, variant, setting, seed)
-    if out.exists():
+    if finished(out):
         return f"{out.name}: exists"
     out.parent.mkdir(parents=True, exist_ok=True)
     meta = load_meta(folder, stream, seed)
@@ -89,7 +89,7 @@ def run_method(task) -> str:
 
 
 def run_tasks(tasks: list) -> None:
-    todo = [t for t in tasks if not record_path(t[0], *t[2:]).exists()]
+    todo = [t for t in tasks if not finished(record_path(t[0], *t[2:]))]
     print(f"{len(tasks)} runs, {len(todo)} to do", flush=True)
     os.environ["OMP_NUM_THREADS"] = "1"
     started = time.time()
@@ -301,7 +301,7 @@ def run_f2(task) -> str:
     """One variant at one label delay on one Step 4 replay; same record as Step 4."""
     stream, variant, setting, k, seed = task
     out = f2_path(*task)
-    if out.exists():
+    if finished(out):
         return f"{out.name}: exists"
     out.parent.mkdir(parents=True, exist_ok=True)
     meta = load_meta(STEP4_FULL, stream, seed)
@@ -342,7 +342,7 @@ def f2_tasks(seeds=FULL_SEEDS) -> list:
 
 
 def run_f2_tasks(tasks) -> None:
-    todo = [t for t in tasks if not f2_path(*t).exists()]
+    todo = [t for t in tasks if not finished(f2_path(*t))]
     print(f"{len(tasks)} runs, {len(todo)} to do", flush=True)
     os.environ["OMP_NUM_THREADS"] = "1"
     started = time.time()
@@ -397,10 +397,9 @@ def f2_run() -> None:
 def f2_report() -> None:
     rows = []
     for stream, variant, setting, k, seed in f2_tasks() + [(s, "KF50", "R1", 0, seed) for s in F2_STREAMS for seed in FULL_SEEDS if seed != 100]:
-        path = f2_path(stream, variant, setting, k, seed)
-        record = pickle.load(open(path, "rb")) if path.exists() else f2_reference(stream, variant, setting, seed) | dict(variant="KF50")
+        record = f2_record(stream, variant, setting, k, seed)
         if record.get("error"):
-            raise SystemExit(f"run failed: {path.name}")
+            raise SystemExit(f"run failed: {f2_path(stream, variant, setting, k, seed).name}")
         row = score_run(load_meta(STEP4_FULL, stream, seed), record)
         rows.append(row | dict(method=variant, setting=setting, delay=k, seed=seed))
     df = pd.DataFrame(rows).drop_duplicates(["stream", "method", "setting", "delay", "seed"])
@@ -489,12 +488,15 @@ def f2_r7_change() -> None:
 
 
 def f2_record(stream, variant, setting, k, seed) -> dict:
-    """A saved F2 run; KF50 at k = 0 on seeds other than 100 is Step 4's run."""
+    """A saved F2 run. Only KF50 at k = 0 on seeds other than 100 is Step 4's run (it
+    was not rerun); any other missing run is an error, never replaced by k = 0."""
+    if variant == "KF50" and k == 0 and seed != 100:
+        return f2_reference(stream, variant, setting, seed) | dict(variant="KF50")
     path = f2_path(stream, variant, setting, k, seed)
-    if path.exists():
-        with open(path, "rb") as f:
-            return pickle.load(f)
-    return f2_reference(stream, variant, setting, seed)
+    if not path.exists():
+        raise SystemExit(f"F2 run missing: {path} (run f2-run first)")
+    with open(path, "rb") as f:
+        return pickle.load(f)
 
 
 def f2_bursts() -> None:

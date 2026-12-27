@@ -131,6 +131,28 @@ def test_delayed_labels_update_the_weights_only_of_members_that_voted(monkeypatc
     assert stale_batches  # the case was exercised
 
 
+def test_a_missing_f2_run_is_an_error_not_the_k0_run(tmp_path, monkeypatch):
+    """Audit R8: only KF50 at k = 0 off seed 100 falls back to Step 4's run."""
+    import pickle
+
+    import pytest
+
+    from bd24.eval import followup as fu
+
+    monkeypatch.setattr(fu, "FOLLOWUP", tmp_path)
+    monkeypatch.setattr(fu, "f2_reference", lambda *a: dict(variant="KF50", reference=True))
+    with pytest.raises(SystemExit, match="missing"):
+        fu.f2_record("credit_control", "C", "R1", 10_000, 100)
+    with pytest.raises(SystemExit, match="missing"):
+        fu.f2_record("credit_control", "KF50", "R1", 0, 100)  # seed 100 was rerun, so it must exist
+    assert fu.f2_record("credit_control", "KF50", "R1", 0, 101)["reference"]
+    path = fu.f2_path("credit_control", "C", "R1", 10_000, 100)
+    path.parent.mkdir(parents=True)
+    path.write_bytes(pickle.dumps(dict(error="Traceback ...")))
+    assert not fu.finished(path)  # audit R9: f2-run would run it again
+    assert fu.f2_record("credit_control", "C", "R1", 10_000, 100)["error"]  # and f2-report stops on it
+
+
 def test_a_delay_longer_than_the_stream_freezes_the_model_after_the_warmup():
     X, y, _ = drifting(n=10_000)
     frozen = Pipeline(config("A"))

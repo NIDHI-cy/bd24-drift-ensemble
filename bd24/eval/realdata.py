@@ -172,11 +172,20 @@ def peak_memory_gb() -> float | None:
     return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6  # kilobytes on Linux
 
 
+def finished(path: Path) -> bool:
+    """A run is done only if its record exists and holds no error. An errored run
+    is run again when its stage is resumed, and its record is overwritten."""
+    if not path.exists():
+        return False
+    with open(path, "rb") as f:
+        return pickle.load(f).get("error") is None
+
+
 def run_task(task: tuple[Path, str, str, int]) -> str:
     """One variant on one replay; the result is saved, errors are recorded."""
     folder, stream, variant, seed = task
     out = folder / "runs" / f"{stream}_{variant}_{seed}.pkl"
-    if out.exists():
+    if finished(out):
         return f"{out.name}: exists"
     out.parent.mkdir(parents=True, exist_ok=True)
     meta = load_meta(folder, stream, seed)
@@ -410,7 +419,7 @@ def run_all(folder: Path, seeds, workers: int, tasks=None, expected=None) -> Non
     estimated time remaining, scaled by how fast the finished tasks actually ran."""
     os.environ["BD24_WORKERS"] = str(workers)
     tasks = tasks_for(folder, seeds) if tasks is None else tasks
-    todo = [t for t in tasks if not (folder / "runs" / f"{t[1]}_{t[2]}_{t[3]}.pkl").exists()]
+    todo = [t for t in tasks if not finished(folder / "runs" / f"{t[1]}_{t[2]}_{t[3]}.pkl")]
     for stale in (folder / "runs").glob("*.part") if (folder / "runs").exists() else []:
         stale.unlink()  # left by an interrupted task, which runs again
     expect = lambda t: (expected or {}).get((t[1], t[2]), 60.0)  # noqa: E731

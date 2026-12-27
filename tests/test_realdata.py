@@ -100,6 +100,19 @@ def test_errors_are_recorded_not_raised(tmp_path, monkeypatch):
     assert "ERROR" in rd.run_task((tmp_path, "credit_drift", "A", 0))
 
 
+def test_an_errored_run_is_run_again_on_resume(tmp_path, monkeypatch):
+    """Audit R9: an errored record does not count as finished."""
+    tiny_stream(tmp_path)
+    real_run = rd.run
+    monkeypatch.setattr(rd, "run", lambda *a, **k: 1 / 0)
+    rd.run_task((tmp_path, "credit_drift", "A", 0))
+    path = tmp_path / "runs" / "credit_drift_A_0.pkl"
+    assert path.exists() and not rd.finished(path)
+    monkeypatch.setattr(rd, "run", real_run)
+    assert "exists" not in rd.run_task((tmp_path, "credit_drift", "A", 0))
+    assert rd.finished(path) and "exists" in rd.run_task((tmp_path, "credit_drift", "A", 0))
+
+
 def test_only_the_planned_variants_run():
     assert "KF200" in rd.variants_for("cic_natural") and "KF200" not in rd.variants_for("credit_drift")
     assert "KF50" not in rd.variants_for("cic_thinned_drift")
