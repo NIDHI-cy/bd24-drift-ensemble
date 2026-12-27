@@ -7,6 +7,7 @@
     python -m bd24.eval.followup f2-check     # k = 0 identity on seed 100 (a few minutes)
     python -m bd24.eval.followup f2-run       # label delays, seeds 100-114 (about 3 hours)
     python -m bd24.eval.followup f2-report
+    python -m bd24.eval.followup f2-bursts    # per-block recall on cic_thinned, from saved predictions only
 
 Outputs: BD24_DATA/followup/ and results/followup_*. Runs are resumable: a run
 whose record exists is skipped.
@@ -447,12 +448,112 @@ def f2_report() -> None:
     print("written results/followup_f2.md")
 
 
+def f2_record(stream, variant, setting, k, seed) -> dict:
+    """A saved F2 run; KF50 at k = 0 on seeds other than 100 is Step 4's run."""
+    path = f2_path(stream, variant, setting, k, seed)
+    if path.exists():
+        with open(path, "rb") as f:
+            return pickle.load(f)
+    return f2_reference(stream, variant, setting, seed)
+
+
+def f2_bursts() -> None:
+    """Test of the burst explanation on cic_thinned, from the saved predictions only.
+
+    Blocks are Step 4's: each attack type with scored flows. Length = rows from its
+    first to its last scored flow. Predictions fixed before looking: (a) the recall
+    lost to a delay is larger for blocks shorter than k; (b) within a block, flows in
+    the first k rows after its first flow lose more recall than later flows."""
+    stream, rows = "cic_thinned", []
+    for seed in FULL_SEEDS:
+        meta = load_meta(STEP4_FULL, stream, seed)
+        kind, warm = meta["kind"], meta["warmup"]
+        for method in ("A", "C", "KF50"):
+            for k in F2_DELAYS:
+                p = f2_record(stream, method, "R1", k, seed)["predictions"]
+                for code, name in enumerate(meta["kind_names"], start=1):
+                    flows = np.flatnonzero(kind == code)
+                    flows = flows[flows >= warm]
+                    if not len(flows):
+                        continue
+                    hit = p[flows] == 1
+                    row = dict(seed=seed, method=method, delay=k, block=name, flows=len(flows),
+                               length=int(flows[-1] - flows[0] + 1), recall=float(hit.mean()))  # fmt: skip
+                    for d in F2_DELAYS[1:]:  # recall on flows within the first d rows of the block, and after
+                        early = flows - flows[0] < d
+                        row[f"early{d}"] = float(hit[early].mean())
+                        row[f"late{d}"] = float(hit[~early].mean()) if (~early).any() else np.nan
+                        row[f"n_late{d}"] = int((~early).sum())
+                    rows.append(row)
+    df = pd.DataFrame(rows)
+    df.to_csv("results/followup_f2_bursts.csv", index=False)
+    base = df[df.delay == 0].set_index(["seed", "method", "block"])
+    out = ["| Method | k | Blocks shorter than k: recall loss | Blocks at least k long: recall loss | "
+           "Early flows (first k rows of a block): loss | Later flows: loss |", "|---|---|---|---|---|---|"]  # fmt: skip
+    summary = {}
+    for method in ("A", "C", "KF50"):
+        for k in F2_DELAYS[1:]:
+            cur = df[(df.method == method) & (df.delay == k)].set_index(["seed", "method", "block"])
+            loss = base.loc[cur.index, "recall"] - cur["recall"]
+            short = cur["length"] < k
+            early = base.loc[cur.index, f"early{k}"] - cur[f"early{k}"]
+            late = (base.loc[cur.index, f"late{k}"] - cur[f"late{k}"]).dropna()
+            cells = [loss[short], loss[~short], early, late]
+            summary[(method, k)] = [float(c.median()) if len(c) else np.nan for c in cells]
+            out.append(f"| {method} | {k:,} | " + " | ".join(f"{spread(c)} (n = {len(c)})" if len(c) else "none" for c in cells) + " |")
+    Path("results/followup_f2_bursts.md").write_text(
+        "# Follow-up F2: per-block attack recall on cic_thinned (saved predictions only)\n\n"
+        "Recall loss = recall at k = 0 minus recall at k, paired by replay and block; median [min, max] "
+        "over (replay, block) pairs.\n\n" + "\n".join(out) + "\n", encoding="utf-8")  # fmt: skip
+
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import matplotlib.ticker
+
+    ink, muted, grid = "#1f1f1f", "#6b6b6b", "#e6e6e6"
+    shades = {0: ("#8fbcf2", "o", 0.93), 10_000: ("#2a7de1", "s", 1.0), 50_000: ("#0b3d7a", "^", 1.075)}  # x nudge, so points do not hide
+    fig, axes = plt.subplots(1, 3, figsize=(13, 4.6), sharey=True)
+    for ax, method in zip(axes, ("A", "C", "KF50")):
+        part = df[df.method == method]
+        for k, (colour, marker, nudge) in shades.items():
+            g = part[part.delay == k].groupby("block").agg(length=("length", "median"), recall=("recall", "median"),
+                                                          lo=("recall", "min"), hi=("recall", "max"))  # fmt: skip
+            g = g.sort_values("length")
+            ax.errorbar(g.length * nudge, g.recall, yerr=[g.recall - g.lo, g.hi - g.recall], fmt=marker, ms=7, color=colour,
+                        ecolor=colour, elinewidth=1, alpha=0.9, label=f"k = {k:,}", mec="white", mew=1)  # fmt: skip
+        for k in F2_DELAYS[1:]:
+            ax.axvline(k, color=muted, lw=1, ls=":")
+            ax.text(k, 1.03, f"{k:,}", color=muted, fontsize=8, ha="center", transform=ax.get_xaxis_transform())
+        ax.set_xscale("log")
+        ax.set_xticks([5_000, 10_000, 20_000, 50_000])
+        ax.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:,.0f}"))
+        ax.xaxis.set_minor_formatter(matplotlib.ticker.NullFormatter())
+        ax.set_title(method, loc="left", color=ink, fontsize=11)
+        ax.set_xlabel("Block length (rows from first to last scored flow)", color=ink)
+        ax.grid(color=grid, lw=0.8)
+        ax.set_axisbelow(True)
+        for s in ("top", "right"):
+            ax.spines[s].set_visible(False)
+        ax.tick_params(colors=muted)
+    axes[0].set_ylabel("Attack recall in the block", color=ink)
+    axes[0].set_ylim(-0.03, 1.03)
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.legend(handles, labels, frameon=False, loc="lower center", ncol=3, bbox_to_anchor=(0.5, -0.01))
+    fig.suptitle("Follow-up F2: attack recall per attack block on cic_thinned, by label delay k "
+                 "(median and range over 15 replays; dotted lines mark k)", color=ink, fontsize=11, x=0.01, ha="left")  # fmt: skip
+    fig.tight_layout(rect=(0, 0.06, 1, 1))
+    fig.savefig("results/followup_f2_bursts.png", dpi=150)
+    print("written results/followup_f2_bursts.md, .csv, .png")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Follow-up experiments")
-    parser.add_argument("stage", choices=["f1-build", "f1-tune", "f1-final", "f1-report", "f1-figure", "f2-check", "f2-run", "f2-report"])
+    parser.add_argument("stage", choices=["f1-build", "f1-tune", "f1-final", "f1-report", "f1-figure", "f2-check", "f2-run", "f2-report", "f2-bursts"])
     args = parser.parse_args()
     {"f1-build": f1_build, "f1-tune": f1_tune, "f1-final": f1_final, "f1-report": f1_report, "f1-figure": f1_figure,
-     "f2-check": f2_check, "f2-run": f2_run, "f2-report": f2_report}[args.stage]()
+     "f2-check": f2_check, "f2-run": f2_run, "f2-report": f2_report, "f2-bursts": f2_bursts}[args.stage]()
 
 
 if __name__ == "__main__":

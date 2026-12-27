@@ -63,6 +63,30 @@ Plan: `docs/FOLLOWUP_PLAN.md` (F2, with C at 1:20 added before any run). Full ta
 - **At k = 50,000, attack recall drops from about 0.94 to 0.22-0.24** for A and C.
 - **A likely reason, not tested:** in this stream, attack types arrive in bursts after first appearing. With a delay, a burst's labels arrive only after most of the burst has been scored.
 
+**Test of the burst explanation (saved F2 predictions only, no reruns).** Files: `results/followup_f2_bursts.md`, `.csv` and `.png`; stage `f2-bursts`.
+- **Blocks.** Step 4's attack blocks: each attack type with scored flows, 14 per replay. A block's length is the rows from its first to its last scored flow, about 4,500 to 70,000.
+- **Predictions, fixed before looking.** (a) Recall lost to a delay is larger for blocks shorter than k. (b) Within a block, flows in the first k rows lose more recall than later flows, which are predicted after the block's first labels have arrived.
+- **Loss measure.** Recall at k = 0 minus recall at k, paired by replay and block; medians over (replay, block) pairs.
+
+| Method | k | Blocks shorter than k | Blocks at least k long | Flows in a block's first k rows | Later flows |
+|---|---|---|---|---|---|
+| A | 10,000 | 0.36 (n = 45) | 0.24 (n = 165) | 0.57 (n = 210) | 0.09 (n = 165) |
+| A | 50,000 | 0.93 (n = 168) | 0.55 (n = 42) | 0.88 (n = 210) | 0.54 (n = 42) |
+| C | 10,000 | 0.21 (n = 45) | 0.27 (n = 165) | 0.57 (n = 210) | 0.06 (n = 165) |
+| C | 50,000 | 0.94 (n = 168) | 0.56 (n = 42) | 0.89 (n = 210) | 0.57 (n = 42) |
+| KF50 | 10,000 | 0.00 (n = 45) | 0.18 (n = 165) | 0.00 (n = 210) | 0.27 (n = 165) |
+| KF50 | 50,000 | 0.30 (n = 168) | 0.12 (n = 42) | 0.19 (n = 210) | 0.23 (n = 42) |
+
+- **For A and C, the data support the explanation for most of the loss, but not all of it.**
+  - Prediction (b) holds clearly. At k = 10,000, early flows lose 0.57 of recall and later flows only 0.06-0.09. At k = 50,000 the figures are 0.88-0.89 against 0.54-0.57.
+  - Prediction (a) holds at k = 50,000 (0.93-0.94 against 0.55-0.56) and for A at k = 10,000. For C at k = 10,000 it fails: 0.21 against 0.27. Only 3 blocks per replay are shorter than 10,000 rows.
+  - The burst mechanism does not explain the 0.54-0.57 still lost by later flows at k = 50,000. A likely part of it, not separated here: the model has also missed the most recent 50,000 rows of history. Also, the DDoS block lies in the stream's last 50,000 rows, so it gets no labels at all at that delay; its recall falls from 0.98 to 0 for A and C.
+- **For KF50 this is not a test.** It retrains only every 50,000 rows, so even at k = 0 it caught just 0.18 of the flows in a block's first 10,000 rows (A and C: 0.87). There was little early recall left to lose. Its losses are spread through the block and do not concentrate in short blocks or early flows.
+
+![Follow-up F2: attack recall per attack block on cic_thinned](../results/followup_f2_bursts.png)
+
+*Figure (`results/followup_f2_bursts.png`): attack recall in each of the 14 attack blocks of cic_thinned, against block length in rows (log scale), for A, C and KF50 at k = 0, 10,000 and 50,000. Points are medians, bars the minimum to maximum over 15 replays. Points at one block are shifted slightly sideways so they do not hide each other. Dotted lines mark the two delays. Saved F2 predictions only; KF50 at k = 0 uses Step 4's runs.*
+
 **Does the C vs KF50 ranking change as k grows?**
 - **On credit card, no.** C (1:1 and 1:20) and A have higher G-mean and recall than KF50, and lower precision, at every k.
   - At 1:1, C is ahead on G-mean in 15 of 15 replays at every k.
