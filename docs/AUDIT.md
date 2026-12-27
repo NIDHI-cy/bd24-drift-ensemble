@@ -127,3 +127,11 @@ Fixed in the approved order, one commit per group. R10 and R12-R14 are left as t
    - R4: the F2 burst test states that its n counts (replay, block) pairs over 14 attack types with block length fixed by type, and that git cannot confirm the predictions came first.
    - R5: the CIC natural "damage" explanation and F3's cost breakdown are marked as untested.
    - R6: "more cores make it slower" is now suggestive only, with one run per setting. The drop from `local[1]` to `local[4]` is 12-21% (the audit table said 12-24%; the data say 12-21%), within Step 5's 11-38% spread across replays of one setting. "Slower than driver mode in all 9 runs" stays. LIMITATIONS item 1 is changed to match.
+5. **N1-N7 and R11.**
+   - N1 and N2: F2's setup gives the 15-replay ranges, credit_control 184,741-205,194 scored rows (50,000 = 24-27%) and cic_thinned 1,028,727-1,029,723. Correction to N2 above: 189,213 is not replay 100 either. Replay 100 has 191,213 scored rows; 189,213 comes from Step 5's 5,000- and 10,000-row-block runs.
+   - N3: block lengths are now 1,815-72,027 (medians per type 5,008-70,497).
+   - N4: KF50 refits on a warm-up-sized window, median about 315,000 rows on CIC (221,000-411,000).
+   - N5: "287 runs: 281 in `f2-run` and 6 in `f2-check`".
+   - N6: Step 5 names both commits, 891a516 (88 runs) and 892e1ad (8).
+   - N7: fixed with R1.
+   - R11: LIMITATIONS items 5 and 9 point to F1 and F2. Future work 1, 2 and 4 now say what F1-F3 did and what is still open. RESULTS_STEP5.md points to F3 for `mapInPandas`, and RESULTS_STEP4.md's conclusion points to F1.

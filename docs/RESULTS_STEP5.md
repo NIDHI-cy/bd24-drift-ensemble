@@ -2,9 +2,9 @@
 
 Step 5 makes no accuracy claims. It checks that the streaming system gives the same predictions as Step 4, that it survives hard kills, and how fast it is on this machine. Settings were frozen; the plan is `docs/STEP5_PLAN.md` and the analysis plan `docs/STEP5_ANALYSIS_PLAN.md`, written before any measurement. Full tables: `results/step5_parity.md`, `results/step5_restart.md`, `results/step5_measurements.md` (per-run records in the `.csv` files, the machine in `results/step5_environment.json`).
 
-**Setup.** Intel Core i7-1355U (12 logical CPUs), 15.7 GiB RAM, Windows 11. Docker Desktop 29.9.3 on WSL 2 with a 4 GB limit (3.82 GiB and 12 CPUs visible). Kafka 3.9.2 (one broker, one partition per replay, 512 MB heap), Spark 3.5.10 in `local[N]` mode, driver memory 2 GB, Python 3.10.12, one job at a time. Measurements ran at commit `892e1ad` with no uncommitted changes.
+**Setup.** Intel Core i7-1355U (12 logical CPUs), 15.7 GiB RAM, Windows 11. Docker Desktop 29.9.3 on WSL 2 with a 4 GB limit (3.82 GiB and 12 CPUs visible). Kafka 3.9.2 (one broker, one partition per replay, 512 MB heap), Spark 3.5.10 in `local[N]` mode, driver memory 2 GB, Python 3.10.12, one job at a time. Measurements ran with no uncommitted changes: 88 of the 96 runs at commit `891a516` and the last 8 at `892e1ad`, which differs from it only in `step5.py`'s handling of pauses.
 
-**Where the learning runs.** The ensemble runs on the Spark driver. Spark provides ingestion from Kafka and micro-batching, not parallel learning: each 1,000-row micro-batch is collected to the driver and handed to the unchanged `bd24.core` pipeline, in order, because every batch's predictions depend on the model trained on all earlier batches. Parallel scoring with `mapInPandas` was not built.
+**Where the learning runs.** The ensemble runs on the Spark driver. Spark provides ingestion from Kafka and micro-batching, not parallel learning: each 1,000-row micro-batch is collected to the driver and handed to the unchanged `bd24.core` pipeline, in order, because every batch's predictions depend on the model trained on all earlier batches. Parallel scoring with `mapInPandas` was not built in Step 5; follow-up F3 built and measured it (`docs/RESULTS_FOLLOWUP.md`, F3).
 
 ## Correctness
 

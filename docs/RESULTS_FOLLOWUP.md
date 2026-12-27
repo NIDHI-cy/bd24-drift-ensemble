@@ -47,9 +47,9 @@ credit_drift gives the same picture (C at 1:20: G-mean 0.885, recall 0.784, prec
 
 Plan: `docs/FOLLOWUP_PLAN.md` (F2, with C at 1:20 added before any run). Full tables: `results/followup_f2.md`; per-run scores: `results/followup_f2_runs.csv`.
 
-**Setup.** A row's label reaches the method only k rows after the row was predicted: detectors, recall weights, replacement, training and C's own G-mean all wait. KF50 retrains only on rows whose labels have arrived. Every prediction is still scored against its true label at once. k = 0, 10,000 and 50,000 rows; seeds 100-114, 15 replays per cell; median [min, max]. 50,000 rows is about 26% of credit_control's 189,213 scored rows and about 5% of cic_thinned's 1,029,822. The last k labels of a stream are never used.
+**Setup.** A row's label reaches the method only k rows after the row was predicted: detectors, recall weights, replacement, training and C's own G-mean all wait. KF50 retrains only on rows whose labels have arrived. Every prediction is still scored against its true label at once. k = 0, 10,000 and 50,000 rows; seeds 100-114, 15 replays per cell; median [min, max]. 50,000 rows is 24-27% of credit_control's scored rows (184,741-205,194 per replay) and about 5% of cic_thinned's (1,028,727-1,029,723). The last k labels of a stream are never used.
 
-**Checks.** 281 runs, none failed. All 77 k = 0 runs (A and C at 1:1 on both streams, C at 1:20 on credit card, KF50 on seed 100) are identical to their references on every row (Step 4, or F1 for C at 1:20). KF50 at k = 0 on seeds 101-114 is Step 4's run. Run time was 17,009 s (4.7 hours) with 2 workers. Times are not compared, so no runs are flagged.
+**Checks.** 287 runs, none failed: 281 in `f2-run` and 6 in the earlier `f2-check`. All 77 k = 0 runs (A and C at 1:1 on both streams, C at 1:20 on credit card, KF50 on seed 100) are identical to their references on every row (Step 4, or F1 for C at 1:20). KF50 at k = 0 on seeds 101-114 is Step 4's run. Run time was 17,009 s (4.7 hours) with 2 workers. Times are not compared, so no runs are flagged.
 
 **Credit card (credit_control).**
 - **G-mean and recall barely move for any method.** Paired medians against k = 0 stay within ±0.013, and the direction varies across replays. The one consistent drop is C at k = 50,000: G-mean −0.009, lower in 12 of 15 replays.
@@ -65,7 +65,7 @@ Plan: `docs/FOLLOWUP_PLAN.md` (F2, with C at 1:20 added before any run). Full ta
 - **A likely reason, not tested:** in this stream, attack types arrive in bursts after first appearing. With a delay, a burst's labels arrive only after most of the burst has been scored.
 
 **Test of the burst explanation (saved F2 predictions only, no reruns).** Files: `results/followup_f2_bursts.md`, `.csv` and `.png`; stage `f2-bursts`.
-- **Blocks.** Step 4's attack blocks: each attack type with scored flows, 14 per replay. A block's length is the rows from its first to its last scored flow, about 4,500 to 70,000.
+- **Blocks.** Step 4's attack blocks: each attack type with scored flows, 14 per replay. A block's length is the rows from its first to its last scored flow: 1,815 to 72,027 over all replays (medians per attack type 5,008 to 70,497).
 - **Predictions.** (a) Recall lost to a delay is larger for blocks shorter than k. (b) Within a block, flows in the first k rows lose more recall than later flows, which are predicted after the block's first labels have arrived. They were written before the analysis ran, but only in the code's docstring, committed together with the results (`3a66cf8`), so git cannot confirm the order.
 - **Loss measure.** Recall at k = 0 minus recall at k, paired by replay and block; medians over (replay, block) pairs.
 - **How much evidence this is.** The n values count (replay, block) pairs, not independent units: there are only 14 attack types, the 15 replays share most of their rows, and a block's length is fixed by its attack type, so "short blocks" means the same 3 attack types in every replay. The test is descriptive and weaker than its n suggests.

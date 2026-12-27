@@ -171,7 +171,7 @@ Median per replay, on one machine (12 logical cores, one thread per run, 2 runs 
 
 - **The cost of drift handling:** C costs about 1.4-1.8× A on CIC (alarms and member retraining).
 - **Batch latency:** C's 95th-percentile time per batch is 78 ms on CIC natural and 41 ms on CIC thinned.
-- **The retrained forest is the most expensive**, at about 12-20× C on CIC (4× on credit card), because it refits on about 360,000 rows every 50 batches.
+- **The retrained forest is the most expensive**, at about 12-20× C on CIC (4× on credit card), because every 50 batches it refits on a window the size of the warm-up (on CIC a median of about 315,000 rows, 221,000-411,000 across replays).
 - **These runtimes are rough.** The machine was under memory pressure throughout: other programs left about 5 GB free, and the system repeatedly ran low on memory during the run.
   - KF50 on CIC natural varies 8× across replays.
   - Every variant ran 2-3× faster than in the pilot.
@@ -180,6 +180,6 @@ Median per replay, on one machine (12 logical cores, one thread per run, 2 runs 
 ## What this means for the report
 
 - **The claim that holds:** an online ensemble with simple random oversampling beats the base paper's approach, as retrained here (every 50,000 rows, untuned default forest), on G-mean and recall wherever new attack types arrive, at a small fraction of the retraining cost. How much of the gap comes from updating more often, and how much from tuning, was not separated.
-- **The cost:** more false alerts and lower precision than the batch baseline on credit card and CIC natural. On credit card this comes from oversampling to 1:1; a lower ratio and threshold tuning are future work.
+- **The cost:** more false alerts and lower precision than the batch baseline on credit card and CIC natural. On credit card this comes from oversampling to 1:1; follow-up F1 tested lower ratios and a threshold (`docs/RESULTS_FOLLOWUP.md`, F1).
 - **What did not carry over from synthetic data:** the gain from drift-triggered replacement. On real data it is neutral (credit card, CIC thinned) or harmful (CIC natural, where attacks are frequent and bursty and the drift detectors raise about 111 alarms per replay).
 - **Recall-weighted voting** adds nothing on either kind of data.
