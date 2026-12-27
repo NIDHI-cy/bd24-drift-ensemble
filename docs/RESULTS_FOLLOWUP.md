@@ -35,6 +35,7 @@ credit_drift gives the same picture (C at 1:20: G-mean 0.885, recall 0.784, prec
 - **Against KF50,** C at 1:20 still has higher G-mean (+0.011 and +0.013) and recall (+0.020 and +0.024) in 15 of 15 replays, but lower precision (−0.30 and −0.31, lower in 15 of 15). The precision gap to the batch baseline narrows from about 0.65 to about 0.30 but does not close.
 - **A at 1:20** gives practically the same results as C (precision 0.436 and 0.432), as at 1:1: drift handling does not matter on these streams.
 - This is one setting chosen on tuning seeds and reported once. The main Step 4 results (1:1) are unchanged.
+- **The tuning and final replays are not independent samples.** The seeds never overlap, but every replay is a random 90% of the same 284,807 credit-card rows, so tuning and final replays share most of their rows. The final results may therefore be somewhat optimistic for new data.
 - **1:20 was the most extreme ratio tested**, so a still lower ratio might do better. It was not tested, to avoid choosing a setting after seeing these results.
 - **F1 covers credit card only.** The CIC conclusions remain those of Step 4, at 1:1.
 
@@ -65,8 +66,9 @@ Plan: `docs/FOLLOWUP_PLAN.md` (F2, with C at 1:20 added before any run). Full ta
 
 **Test of the burst explanation (saved F2 predictions only, no reruns).** Files: `results/followup_f2_bursts.md`, `.csv` and `.png`; stage `f2-bursts`.
 - **Blocks.** Step 4's attack blocks: each attack type with scored flows, 14 per replay. A block's length is the rows from its first to its last scored flow, about 4,500 to 70,000.
-- **Predictions, fixed before looking.** (a) Recall lost to a delay is larger for blocks shorter than k. (b) Within a block, flows in the first k rows lose more recall than later flows, which are predicted after the block's first labels have arrived.
+- **Predictions.** (a) Recall lost to a delay is larger for blocks shorter than k. (b) Within a block, flows in the first k rows lose more recall than later flows, which are predicted after the block's first labels have arrived. They were written before the analysis ran, but only in the code's docstring, committed together with the results (`3a66cf8`), so git cannot confirm the order.
 - **Loss measure.** Recall at k = 0 minus recall at k, paired by replay and block; medians over (replay, block) pairs.
+- **How much evidence this is.** The n values count (replay, block) pairs, not independent units: there are only 14 attack types, the 15 replays share most of their rows, and a block's length is fixed by its attack type, so "short blocks" means the same 3 attack types in every replay. The test is descriptive and weaker than its n suggests.
 
 | Method | k | Blocks shorter than k | Blocks at least k long | Flows in a block's first k rows | Later flows |
 |---|---|---|---|---|---|
@@ -217,16 +219,17 @@ Plan: `docs/FOLLOWUP_PLAN.md` (F3, reduced before any run). Full tables: `result
 
 **Findings.**
 - **Distributed scoring is slower than driver mode in all 9 runs:** 0.39-0.77 of driver throughput, or 0.39-0.60 without the flagged baseline. In rows/s, distributed mode reaches 1,713-2,258, against 2,811-5,236 in driver mode.
-- **More cores make distributed mode slower, not faster.**
+- **More cores did not help, and may make distributed mode slower (suggestive only).**
   - credit_control: 1,943, 1,814 and 1,713 rows/s at `local[1]`, `[2]` and `[4]`.
   - cic_thinned: 2,258, 1,858 and 1,782 rows/s.
   - cic_natural: 2,162, 1,892 and 1,731 rows/s, or 790, 888 and 967 s of run time.
-  - Splitting a 1,000-row micro-batch into more partitions adds a shuffle and more tasks, with almost no scoring work to share.
+  - The drop from `local[1]` to `local[4]` is 12-21%. There is one run per setting, and Step 5's driver-mode throughput varied by 11-38% across three replays of the same setting, so the drop is within run-to-run noise and the trend is not established.
+  - A possible reason, not tested: splitting a 1,000-row micro-batch into more partitions adds a shuffle and more tasks, with almost no scoring work to share.
 - **The cost is the extra Spark job, not the broadcast.**
   - Broadcasting the members takes about 5 ms.
   - Reading plus voting takes a median of 229-367 ms per micro-batch, against 53-97 ms for reading, decoding and voting on the driver.
   - Median trigger time rises from 174-330 ms to 418-560 ms.
-  - Scoring on the driver took about 4 ms per micro-batch in Step 5. Moving it to the executors replaces those 4 ms with a second Spark job per micro-batch: a Python worker round trip and Arrow serialisation, plus the repartition when there are 2 or more cores.
+  - Scoring on the driver took about 4 ms per micro-batch in Step 5. Moving it to the executors replaces those 4 ms with a second Spark job per micro-batch. That job includes a Python worker round trip, Arrow serialisation and, with 2 or more cores, a repartition; how its time splits between them was not measured. Only read-plus-votes time and broadcast time were.
 - **Conclusion.** At 1,000-row micro-batches, scoring is too small a share of the work to gain from distribution, and Spark's per-job overhead dominates. Larger micro-batches would spread that overhead over more rows, but they were not tested, so it is not known whether distribution would then pay off.
 
 **Limits.**

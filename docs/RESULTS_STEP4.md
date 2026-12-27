@@ -73,7 +73,11 @@ On CIC natural the prequential G-mean barely changes, because attacks are not ra
 | Post-drift G-mean, C minus KF50 | | +0.299 [+0.141, +0.386] | +0.435 [+0.339, +0.554] |
 | Attack/fraud recall, C against KF50 | 0.824 against 0.774 | 0.988 against 0.936 | 0.939 against 0.597 |
 
-The gap is small on credit card, where one concept holds throughout, and large where new attack types arrive. That is the limitation of the base paper's batch design that we set out to address.
+The gap is small on credit card, where one concept holds throughout, and large where new attack types arrive. Two things besides the method differ between C and KF50, so this comparison does not isolate oversampling or the model:
+- **Update frequency.** C learns from every 1,000-row batch; KF50 refits only every 50 batches (50,000 rows).
+- **Tuning.** KF50 was not tuned: its forest uses Spark ML's defaults (20 trees, depth 5). The ensemble's settings were tuned on seeds 0-7.
+
+The gap shows what online updating gains over this retraining schedule, not a measured property of KD-tree oversampling or of the base paper's method at its best settings.
 
 **3. But KF50 raises far fewer false alerts and has higher precision on credit card and CIC natural. Not on CIC thinned.**
 
@@ -99,7 +103,7 @@ The gap is small on credit card, where one concept holds throughout, and large w
 
 **Limitation behind the CIC natural result** (reported as found, not retuned):
 - **The cause:** the detectors were designed and fixed for rare minorities (Step 3: 0.2-1%). CIC natural has 24% attacks, which arrive in bursts as each attack type starts and stops. C's per-class error detectors raise a median of 111 drift alarms per replay (105-124) for 14 attack types, and C replaces members a median of 105 times (97-113): almost every drift alarm leads to a replacement. The class-ratio detector adds a median of 723 alarms (715-735), which are only logged and replace nothing. (An earlier version reported both kinds together as "about 840 alarms"; see `docs/AUDIT.md`, R1.)
-- **The damage:** each replacement throws away members that had learned earlier attack types. For example, median recall on DoS Slowhttptest is 0.59 for C against 0.79 for A.
+- **A likely mechanism, not tested:** each replacement may throw away members that had learned earlier attack types. Consistent with this, median recall on DoS Slowhttptest is 0.59 for C against 0.79 for A; no run separated this mechanism from other effects of replacement.
 - **Supporting comparisons:**
   - C minus H (same detectors, no replacement) is -0.055 in post-drift G-mean, C lower in 13 of 15.
   - E (a fixed schedule with about 24 replacements) does better than C: C minus E is -0.074, C lower in 15 of 15. E uses the 1% schedule here, as flagged in the plan.
@@ -175,7 +179,7 @@ Median per replay, on one machine (12 logical cores, one thread per run, 2 runs 
 
 ## What this means for the report
 
-- **The claim that holds:** an online ensemble with simple random oversampling beats the base paper's retrained batch approach on G-mean and recall wherever new attack types arrive, at a small fraction of the retraining cost.
+- **The claim that holds:** an online ensemble with simple random oversampling beats the base paper's approach, as retrained here (every 50,000 rows, untuned default forest), on G-mean and recall wherever new attack types arrive, at a small fraction of the retraining cost. How much of the gap comes from updating more often, and how much from tuning, was not separated.
 - **The cost:** more false alerts and lower precision than the batch baseline on credit card and CIC natural. On credit card this comes from oversampling to 1:1; a lower ratio and threshold tuning are future work.
-- **What did not carry over from synthetic data:** the gain from drift-triggered replacement. On real data it is neutral (credit card, CIC thinned) or harmful (CIC natural, where attacks are frequent and bursty and the detectors fire constantly).
+- **What did not carry over from synthetic data:** the gain from drift-triggered replacement. On real data it is neutral (credit card, CIC thinned) or harmful (CIC natural, where attacks are frequent and bursty and the drift detectors raise about 111 alarms per replay).
 - **Recall-weighted voting** adds nothing on either kind of data.
