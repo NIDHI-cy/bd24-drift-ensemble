@@ -427,6 +427,21 @@ def f2_report() -> None:
                     d = (r[metric] - base[metric]).dropna()
                     cells.append(f"{spread(d)} ({int((d > 1e-9).sum())} / {int((d < -1e-9).sum())})")
                 out.append(f"| {name} | {k:,} | " + " | ".join(cells) + " |")
+        out += ["", "Paired differences against KF50 at the same k (median [min, max]; replays higher / lower):", "",
+                "| Method − KF50 | k | G-mean | Recall | Precision |", "|---|---|---|---|---|"]  # fmt: skip
+        for (m, s), name in label.items():
+            if m == "KF50":
+                continue
+            for k in F2_DELAYS:
+                r = part[(part.method == m) & (part.setting == s) & (part.delay == k)].set_index("seed")
+                kf = part[(part.method == "KF50") & (part.delay == k)].set_index("seed")
+                if not len(r):
+                    continue
+                cells = []
+                for metric in ("prequential_gmean", "positive_recall", "precision"):
+                    d = (r[metric] - kf[metric]).dropna()
+                    cells.append(f"{spread(d)} ({int((d > 1e-9).sum())} / {int((d < -1e-9).sum())})")
+                out.append(f"| {name} | {k:,} | " + " | ".join(cells) + " |")
         out.append("")
     Path("results/followup_f2.md").write_text("\n".join(out) + "\n", encoding="utf-8")
     print("written results/followup_f2.md")

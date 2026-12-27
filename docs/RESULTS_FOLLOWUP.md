@@ -41,3 +41,121 @@ credit_drift gives the same picture (C at 1:20: G-mean 0.885, recall 0.784, prec
 ![Follow-up F1: precision against recall on credit card](../results/followup_f1_pr.png)
 
 *Figure (`results/followup_f1_pr.png`): precision against fraud recall for C at each setting, KF50 and N, on credit_control (left) and credit_drift (right). Points are medians, bars the minimum to maximum. Filled circles: seeds 100-114, 15 replays (C at 1:20 from this follow-up; C at 1:1, KF50 and N from Step 4's saved runs). Hollow diamonds: C at 1:4, 1:10 and 1:1 + threshold, which were run only on the tuning seeds 0-7 (8 replays) and have no runs on seeds 100-114, so they are not directly comparable with the filled points. The thin line joins the four oversampling ratios. Only existing runs are used.*
+
+## F2. Delayed labels
+
+Plan: `docs/FOLLOWUP_PLAN.md` (F2, with C at 1:20 added before any run). Full tables: `results/followup_f2.md`; per-run scores: `results/followup_f2_runs.csv`.
+
+**Setup.** A row's label reaches the method only k rows after the row was predicted: detectors, recall weights, replacement, training and C's own G-mean all wait. KF50 retrains only on rows whose labels have arrived. Every prediction is still scored against its true label at once. k = 0, 10,000 and 50,000 rows; seeds 100-114, 15 replays per cell; median [min, max]. 50,000 rows is about 26% of credit_control's 189,213 scored rows and about 5% of cic_thinned's 1,029,822. The last k labels of a stream are never used.
+
+**Checks.** 281 runs, none failed. All 77 k = 0 runs (A and C at 1:1 on both streams, C at 1:20 on credit card, KF50 on seed 100) are identical to their references on every row (Step 4, or F1 for C at 1:20). KF50 at k = 0 on seeds 101-114 is Step 4's run. Run time was 17,009 s (4.7 hours) with 2 workers. Times are not compared, so no runs are flagged.
+
+**Credit card (credit_control).**
+- **G-mean and recall barely move for any method.** Paired medians against k = 0 stay within ±0.013, and the direction varies across replays. The one consistent drop is C at k = 50,000: G-mean −0.009, lower in 12 of 15 replays.
+- **Precision falls for the online methods as k grows.** At k = 50,000, A falls by 0.039, C by 0.040 and C at 1:20 by 0.096, each lower in 15 of 15 replays. For C at 1:20, false alerts per fraud caught rise from a median of 1.3 to 1.8. The four worst replays reach 3.7-5.3, against at most 2.0 at k = 0.
+- **KF50's precision is mixed:** +0.070 at k = 10,000 (11 replays higher, 4 lower) and −0.039 at k = 50,000 (6 higher, 9 lower).
+
+**CIC-IDS2017 thinned (cic_thinned).**
+- **The delay hurts every method badly.**
+  - At k = 10,000, G-mean falls by 0.108 for A and C, and by 0.229 for KF50.
+  - At k = 50,000, it falls by 0.51 (A), 0.47 (C) and 0.36 (KF50).
+  - All of these drops are lower in 15 of 15 replays.
+- **At k = 50,000, attack recall drops from about 0.94 to 0.22-0.24** for A and C.
+- **A likely reason, not tested:** in this stream, attack types arrive in bursts after first appearing. With a delay, a burst's labels arrive only after most of the burst has been scored.
+
+**Does the C vs KF50 ranking change as k grows?**
+- **On credit card, no.** C (1:1 and 1:20) and A have higher G-mean and recall than KF50, and lower precision, at every k.
+  - At 1:1, C is ahead on G-mean in 15 of 15 replays at every k.
+  - At 1:20, it is ahead in 13 of 15 at k = 10,000 and 14 of 15 at k = 50,000.
+  - The precision gap to KF50 stays about 0.3 at 1:20 and about 0.65-0.73 at 1:1.
+- **On CIC thinned, the median ranking holds but becomes less consistent.**
+  - C's G-mean lead over KF50 is +0.196 at k = 0 and +0.337 at k = 10,000; KF50 degrades faster. C is ahead in 15 of 15 replays at both.
+  - At k = 50,000, the lead shrinks to +0.089, with C ahead in 12 replays and behind in 3.
+  - A behaves the same as C.
+- **A against C:** as at k = 0, drift handling makes no practical difference at any delay.
+
+**Limits.**
+- One delay applies to every row. Real label delays vary, and fraud labels can take weeks.
+- Only three values of k were tested.
+- F2 covers credit_control and cic_thinned only.
+- The CIC conclusions use 1:1 oversampling, as in Step 4.
+
+### credit_control
+
+| Method | k (rows) | G-mean | Recall | Precision | False alerts per positive caught |
+|---|---|---|---|---|---|
+| A | 0 | 0.903 [0.888, 0.914] | 0.826 [0.799, 0.846] | 0.078 [0.068, 0.092] | 11.9 [9.9, 13.8] |
+| A | 10,000 | 0.904 [0.898, 0.912] | 0.837 [0.821, 0.853] | 0.058 [0.031, 0.082] | 16.1 [11.2, 30.8] |
+| A | 50,000 | 0.901 [0.878, 0.917] | 0.842 [0.789, 0.860] | 0.039 [0.025, 0.073] | 24.7 [12.7, 39.6] |
+| C | 0 | 0.902 [0.885, 0.914] | 0.824 [0.796, 0.846] | 0.086 [0.073, 0.104] | 10.7 [8.7, 12.8] |
+| C | 10,000 | 0.905 [0.890, 0.913] | 0.833 [0.803, 0.853] | 0.062 [0.035, 0.106] | 15.2 [8.4, 27.8] |
+| C | 50,000 | 0.892 [0.870, 0.906] | 0.826 [0.771, 0.850] | 0.045 [0.030, 0.076] | 21.2 [12.2, 32.3] |
+| C at 1:20 | 0 | 0.888 [0.883, 0.897] | 0.791 [0.781, 0.806] | 0.437 [0.330, 0.467] | 1.3 [1.1, 2.0] |
+| C at 1:20 | 10,000 | 0.889 [0.883, 0.900] | 0.792 [0.781, 0.812] | 0.407 [0.146, 0.444] | 1.5 [1.3, 5.8] |
+| C at 1:20 | 50,000 | 0.888 [0.873, 0.900] | 0.791 [0.763, 0.812] | 0.359 [0.158, 0.391] | 1.8 [1.6, 5.3] |
+| KF50 | 0 | 0.880 [0.867, 0.890] | 0.774 [0.753, 0.792] | 0.739 [0.607, 0.793] | 0.4 [0.3, 0.6] |
+| KF50 | 10,000 | 0.877 [0.873, 0.892] | 0.770 [0.762, 0.795] | 0.796 [0.727, 0.818] | 0.3 [0.2, 0.4] |
+| KF50 | 50,000 | 0.874 [0.864, 0.884] | 0.765 [0.748, 0.781] | 0.700 [0.526, 0.825] | 0.4 [0.2, 0.9] |
+
+Paired differences against k = 0 (median [min, max]; replays higher / lower):
+
+| Method | k | G-mean | Recall | Precision |
+|---|---|---|---|---|
+| A | 10,000 | 0.002 [-0.012, 0.015] (9 / 6) | 0.013 [-0.010, 0.035] (11 / 4) | -0.019 [-0.039, -0.007] (0 / 15) |
+| A | 50,000 | -0.004 [-0.013, 0.013] (4 / 11) | 0.007 [-0.018, 0.045] (11 / 3) | -0.039 [-0.051, -0.016] (0 / 15) |
+| C | 10,000 | 0.006 [-0.013, 0.018] (10 / 5) | 0.010 [-0.014, 0.047] (10 / 5) | -0.025 [-0.050, 0.010] (4 / 11) |
+| C | 50,000 | -0.009 [-0.022, 0.005] (3 / 12) | -0.004 [-0.027, 0.027] (7 / 8) | -0.040 [-0.062, -0.015] (0 / 15) |
+| C at 1:20 | 10,000 | -0.000 [-0.006, 0.008] (7 / 8) | 0.000 [-0.010, 0.017] (7 / 5) | -0.036 [-0.220, 0.009] (3 / 12) |
+| C at 1:20 | 50,000 | -0.001 [-0.011, 0.004] (5 / 10) | 0.000 [-0.019, 0.010] (5 / 7) | -0.096 [-0.232, -0.054] (0 / 15) |
+| KF50 | 10,000 | 0.000 [-0.008, 0.006] (8 / 7) | 0.000 [-0.014, 0.011] (6 / 4) | 0.070 [-0.042, 0.189] (11 / 4) |
+| KF50 | 50,000 | -0.004 [-0.015, 0.008] (3 / 12) | -0.007 [-0.027, 0.015] (3 / 12) | -0.039 [-0.090, 0.036] (6 / 9) |
+
+Paired differences against KF50 at the same k (median [min, max]; replays higher / lower):
+
+| Method − KF50 | k | G-mean | Recall | Precision |
+|---|---|---|---|---|
+| A | 0 | 0.023 [0.014, 0.036] (15 / 0) | 0.052 [0.035, 0.074] (15 / 0) | -0.662 [-0.720, -0.527] (0 / 15) |
+| A | 10,000 | 0.025 [0.016, 0.038] (15 / 0) | 0.069 [0.042, 0.082] (15 / 0) | -0.735 [-0.782, -0.658] (0 / 15) |
+| A | 50,000 | 0.025 [0.009, 0.034] (15 / 0) | 0.073 [0.032, 0.097] (15 / 0) | -0.648 [-0.795, -0.487] (0 / 15) |
+| C | 0 | 0.020 [0.012, 0.035] (15 / 0) | 0.047 [0.030, 0.071] (15 / 0) | -0.666 [-0.716, -0.513] (0 / 15) |
+| C | 10,000 | 0.026 [0.008, 0.037] (15 / 0) | 0.067 [0.025, 0.085] (15 / 0) | -0.730 [-0.778, -0.649] (0 / 15) |
+| C | 50,000 | 0.016 [0.000, 0.029] (15 / 0) | 0.052 [0.014, 0.082] (15 / 0) | -0.646 [-0.794, -0.487] (0 / 15) |
+| C at 1:20 | 0 | 0.011 [0.003, 0.020] (15 / 0) | 0.020 [0.007, 0.037] (15 / 0) | -0.297 [-0.441, -0.187] (0 / 15) |
+| C at 1:20 | 10,000 | 0.011 [-0.001, 0.023] (13 / 2) | 0.022 [0.000, 0.043] (13 / 0) | -0.379 [-0.667, -0.319] (0 / 15) |
+| C at 1:20 | 50,000 | 0.015 [-0.005, 0.024] (14 / 1) | 0.028 [-0.007, 0.043] (14 / 1) | -0.333 [-0.650, -0.161] (0 / 15) |
+
+### cic_thinned
+
+| Method | k (rows) | G-mean | Recall | Precision | False alerts per positive caught |
+|---|---|---|---|---|---|
+| A | 0 | 0.965 [0.943, 0.979] | 0.936 [0.894, 0.963] | 0.345 [0.333, 0.382] | 1.9 [1.6, 2.0] |
+| A | 10,000 | 0.863 [0.817, 0.884] | 0.749 [0.672, 0.787] | 0.261 [0.234, 0.283] | 2.8 [2.5, 3.3] |
+| A | 50,000 | 0.464 [0.306, 0.581] | 0.217 [0.094, 0.340] | 0.092 [0.044, 0.133] | 9.8 [6.5, 21.8] |
+| C | 0 | 0.964 [0.939, 0.975] | 0.939 [0.885, 0.955] | 0.385 [0.186, 0.426] | 1.6 [1.3, 4.4] |
+| C | 10,000 | 0.865 [0.740, 0.902] | 0.752 [0.550, 0.819] | 0.272 [0.248, 0.311] | 2.7 [2.2, 3.0] |
+| C | 50,000 | 0.491 [0.253, 0.554] | 0.242 [0.064, 0.308] | 0.119 [0.040, 0.151] | 7.4 [5.6, 23.8] |
+| KF50 | 0 | 0.771 [0.678, 0.796] | 0.597 [0.460, 0.637] | 0.286 [0.228, 0.353] | 2.5 [1.8, 3.4] |
+| KF50 | 10,000 | 0.514 [0.379, 0.560] | 0.265 [0.144, 0.315] | 0.152 [0.102, 0.176] | 5.6 [4.7, 8.8] |
+| KF50 | 50,000 | 0.411 [0.300, 0.420] | 0.170 [0.090, 0.178] | 0.105 [0.049, 0.125] | 8.5 [7.0, 19.2] |
+
+Paired differences against k = 0 (median [min, max]; replays higher / lower):
+
+| Method | k | G-mean | Recall | Precision |
+|---|---|---|---|---|
+| A | 10,000 | -0.108 [-0.140, -0.077] (0 / 15) | -0.199 [-0.251, -0.141] (0 / 15) | -0.088 [-0.105, -0.077] (0 / 15) |
+| A | 50,000 | -0.512 [-0.644, -0.383] (0 / 15) | -0.717 [-0.830, -0.595] (0 / 15) | -0.260 [-0.316, -0.210] (0 / 15) |
+| C | 10,000 | -0.108 [-0.206, -0.066] (0 / 15) | -0.198 [-0.348, -0.124] (0 / 15) | -0.109 [-0.145, 0.096] (1 / 14) |
+| C | 50,000 | -0.472 [-0.693, -0.388] (0 / 15) | -0.689 [-0.835, -0.583] (0 / 15) | -0.263 [-0.347, -0.075] (0 / 15) |
+| KF50 | 10,000 | -0.229 [-0.312, -0.176] (0 / 15) | -0.304 [-0.400, -0.226] (0 / 15) | -0.135 [-0.201, -0.097] (0 / 15) |
+| KF50 | 50,000 | -0.363 [-0.471, -0.261] (0 / 15) | -0.431 [-0.507, -0.286] (0 / 15) | -0.191 [-0.242, -0.148] (0 / 15) |
+
+Paired differences against KF50 at the same k (median [min, max]; replays higher / lower):
+
+| Method − KF50 | k | G-mean | Recall | Precision |
+|---|---|---|---|---|
+| A | 0 | 0.201 [0.153, 0.283] (15 / 0) | 0.355 [0.268, 0.467] (15 / 0) | 0.058 [-0.010, 0.136] (14 / 1) |
+| A | 10,000 | 0.331 [0.264, 0.458] (15 / 0) | 0.478 [0.368, 0.562] (15 / 0) | 0.110 [0.083, 0.158] (15 / 0) |
+| A | 50,000 | 0.058 [-0.115, 0.259] (11 / 4) | 0.052 [-0.084, 0.236] (11 / 4) | 0.008 [-0.049, 0.075] (8 / 7) |
+| C | 0 | 0.196 [0.145, 0.285] (15 / 0) | 0.344 [0.253, 0.479] (15 / 0) | 0.087 [-0.167, 0.161] (14 / 1) |
+| C | 10,000 | 0.337 [0.198, 0.416] (15 / 0) | 0.469 [0.255, 0.570] (15 / 0) | 0.129 [0.097, 0.151] (15 / 0) |
+| C | 50,000 | 0.089 [-0.167, 0.201] (12 / 3) | 0.083 [-0.113, 0.171] (12 / 2) | 0.025 [-0.041, 0.060] (12 / 3) |
