@@ -72,6 +72,8 @@ Step 5 (Kafka + Spark Structured Streaming, branch `step-4-real-data`) is done; 
 
 Follow-up experiments F1-F3 (precision on credit card, delayed labels, distributed scoring) are done: plan in `docs/FOLLOWUP_PLAN.md`, results in `docs/RESULTS_FOLLOWUP.md`. They are labelled "follow-up" everywhere and kept separate: the Step 3-5 results must not change.
 
+The final report is `docs/BD24_Final_Report_Team24.docx` (and `.pdf`), built by `scripts/make_report.py` from the results files; its references are checked in `docs/REFERENCES_CHECK.md`. Released as tag `v1.0-final` at https://github.com/NIDHI-cy/bd24-drift-ensemble.
+
 Seeds 0-7 are for tuning and 20-27 for validation. Report final results on seeds 100 and up only.
 
 Large intermediate files go to `BD24_DATA` (default `~/bd24-data`), outside OneDrive.
@@ -84,4 +86,5 @@ Large intermediate files go to `BD24_DATA` (default `~/bd24-data`), outside OneD
 - Final experiments: `python -m bd24.eval.final rehearse` (tuning seeds); `run --confirm` uses the final seeds, once
 - Step 4 real data: `python -m bd24.eval.realdata pilot` (seed 0); `full --confirm` (seeds 100-114, once, resumable: rerun the same command after an interruption); `report full`
 - Step 5 (PowerShell, Docker Desktop running): `docker compose up -d kafka`; `docker compose --profile jobs build spark`; then `python -m bd24.eval.step5 restart|parity|measure|report` (parity and measure skip finished runs); one job by hand: `docker compose run --rm spark /opt/spark/bin/spark-submit --master "local[1]" --driver-memory 2g /app/bd24/runners/spark.py <stream> <variant> <seed> --fresh`
+- Report: `python -m pip install -r requirements-report.txt`, then `python scripts/make_report.py`; `python scripts/audit_numbers.py` checks its numbers
 - Follow-up (separate from Steps 3-5): `python -m bd24.eval.followup f1-...|f2-check|f2-run|f2-report|f2-bursts`; F3 (Docker, Kafka up): `python -m bd24.eval.followup_f3 parity|measure|report`

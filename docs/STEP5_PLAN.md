@@ -87,7 +87,7 @@ All services run in Docker Compose on the development machine (Linux containers,
 1. **Replays:** tuning seed 0 first, then final replays 100, 101 and 102. Parity means the Spark predictions match Step 4's saved predictions row for row on all four.
 2. **Variants:** C, A and H only, for parity and for the measurements.
 3. **Batch size:** 1,000 rows for parity and all main measurements. In addition, throughput-only runs at 5,000 and 10,000 rows per batch, for C only. They are labelled as throughput-only everywhere, and no accuracy claim is made from them: batch size is a method setting, frozen at 1,000.
-4. **Memory:** Docker is limited to 4 GB through the WSL 2 limit in `C:\Users\honey\.wslconfig` (`[wsl2] memory=4GB`). It applies to every WSL 2 distro and takes effect at the next WSL start. Docker reports 4.1 GB total.
+4. **Memory:** Docker is limited to 4 GB through the WSL 2 limit in `%USERPROFILE%\.wslconfig` (`[wsl2] memory=4GB`). It applies to every WSL 2 distro and takes effect at the next WSL start. Docker reports 4.1 GB total.
 
 ## Where the learning runs
 

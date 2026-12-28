@@ -27,6 +27,9 @@ DOCS = {
     "docs/RESULTS_FOLLOWUP.md": ["followup_*", "step4_full*", "step5_*"],
     "docs/LIMITATIONS.md": ["*"],
     "CLAUDE.md": ["*"],
+    # The final report (scripts/make_report.py): its tables are read from results/ when it is built,
+    # so this checks mainly the running text. Title page and reference list are left out.
+    "docs/BD24_Final_Report_Team24.docx": ["*"],
 }
 NUMBER = re.compile(r"(?<![\w.\-−])([-−]?)(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?(%?)")
 SKIP_CONTEXT = re.compile(r"seed|step|replay|F\d|k\s*=|local\[|20\d\d-\d\d|python|version|\bv\d", re.I)
@@ -44,6 +47,36 @@ def numbers_in(text: str):
             if sign:
                 value = -value
             yield value, len(frac) - 1 if frac else 0, m.group(), no, line.strip(), bool(pct), m.start(), clean
+
+
+def docx_text(path: Path) -> str:
+    """The report's paragraphs and table cells, one per line, from the title page's end to the references.
+
+    Heading numbers ("5.2"), citations ("[12]", "[29, 30, 31]") and DOIs are removed first: they are not results.
+    Uses only the standard library, so the check runs without python-docx.
+    """
+    import zipfile
+    from xml.etree import ElementTree
+
+    w = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    with zipfile.ZipFile(path) as z:
+        root = ElementTree.fromstring(z.read("word/document.xml"))
+    lines, started = [], False
+    for p in root.iter(f"{w}p"):
+        style = p.find(f"{w}pPr/{w}pStyle")
+        style = style.get(f"{w}val") if style is not None else ""
+        text = "".join(t.text or "" for t in p.iter(f"{w}t"))
+        if style.startswith("Heading"):
+            if text.strip() == "References":
+                break
+            started = started or text.startswith("1. Problem ID")
+            text = re.sub(r"^\d+(\.\d+)*\s+", "", text)
+        if not started:
+            continue
+        text = re.sub(r"\[\d+(?:,\s*\d+)*\]", " ", text)
+        text = re.sub(r"\b10\.\d{4,}/\S+", " ", text)
+        lines.append(text)
+    return "\n".join(lines)
 
 
 def pool_for(patterns) -> list[float]:
@@ -95,7 +128,8 @@ def main() -> int:
     for doc, patterns in DOCS.items():
         pool = pool_for(patterns)
         found = skipped = 0
-        text = (ROOT / doc).read_text(encoding="utf-8")
+        path = ROOT / doc
+        text = docx_text(path) if path.suffix == ".docx" else path.read_text(encoding="utf-8")
         for value, decimals, raw, no, line, pct, start, clean in numbers_in(text):
             before = clean[max(0, start - 12) : start]
             if SKIP_CONTEXT.search(before) or (decimals == 0 and abs(value) < 20 and not pct):

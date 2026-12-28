@@ -1,0 +1,4 @@
+# Extra packages for scripts/make_report.py only (the experiments need requirements.txt).
+-r requirements.txt
+python-docx==1.2.0
+lxml==6.2.1

@@ -5,7 +5,7 @@ About 1 minute of running time (measured: 60 s and 51 s on the project laptop, i
 ## Before the viva (once)
 
 1. Start Docker Desktop and check that the Spark image exists: `docker images bd24-spark` should list `3.5.10`. If it doesn't, run `docker compose --profile jobs build spark` (a few minutes, needs internet).
-2. Check that the Step 4 pilot replay is in the data folder: `C:\Users\honey\bd24-data\step4_pilot\streams\credit_drift_0_X.npy` and `step4_pilot\runs\credit_drift_C_0.pkl`.
+2. Check that the Step 4 pilot replay is in the data folder: `~\bd24-data\step4_pilot\streams\credit_drift_0_X.npy` and `step4_pilot\runs\credit_drift_C_0.pkl`.
 3. Do one practice run (the command below). Close Chrome and other heavy programs, and plug in the charger.
 
 ## Run
