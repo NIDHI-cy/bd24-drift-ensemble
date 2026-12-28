@@ -685,7 +685,9 @@ def full_tables(rows: list[dict], folder: Path, seeds) -> str:
     return "\n".join(out) + "\n"
 
 
-def plots(rows: list[dict], prefix: str) -> list[str]:
+def plots(rows: list[dict], prefix: str, titles: dict | None = None, only: tuple | None = None) -> list[str]:
+    """Write results/<prefix>_<name>.png. The report passes plain panel titles (`titles` maps a
+    stream to its title) and `only` to draw just the named figures; the defaults draw them all."""
     import matplotlib
 
     matplotlib.use("Agg")
@@ -704,6 +706,8 @@ def plots(rows: list[dict], prefix: str) -> list[str]:
         ax.set_xticks(range(len(labels)), labels, rotation=45)
 
     def figure(name, panels, draw, ylabel, zero=False):
+        if only is not None and name not in only:
+            return
         cols = min(4, len(panels))
         rows_ = -(-len(panels) // cols)
         fig, axes = plt.subplots(rows_, cols, figsize=(4.2 * cols, 3.8 * rows_), constrained_layout=True, squeeze=False)
@@ -713,7 +717,8 @@ def plots(rows: list[dict], prefix: str) -> list[str]:
             draw(ax, panel)
             if zero:
                 ax.axhline(0, color="grey", lw=0.8)
-            ax.set_title(panel if isinstance(panel, str) else panel[0], fontsize=10)
+            label = panel if isinstance(panel, str) else panel[0]
+            ax.set_title((titles or {}).get(label, label), fontsize=10)
             ax.set_ylabel(ylabel)
         path = f"results/{prefix}_{name}.png"
         fig.savefig(path, dpi=110)
@@ -735,7 +740,7 @@ def plots(rows: list[dict], prefix: str) -> list[str]:
     if drift:
         figure("lost_to_drift", drift, lambda ax, s: strip(ax, *by_variant(s, "lost_after")), "G-mean lost to the drift (control - injected)", zero=True)
     figure("throughput", streams, lambda ax, s: (strip(ax, *by_variant(s, "rows_per_second")), ax.set_yscale("log")), "rows per second")
-    if cic:
+    if cic and (only is None or "block_recall" in only):
         fig, axes = plt.subplots(1, len(cic), figsize=(7 * len(cic), 4.5), constrained_layout=True, squeeze=False)
         for ax, s in zip(axes[0], cic):
             part = [r for r in ok if r["stream"] == s]

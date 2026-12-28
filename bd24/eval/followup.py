@@ -231,14 +231,19 @@ def f1_report() -> None:
     print("written results/followup_f1.md")
 
 
-def f1_figure() -> None:
-    """Precision against recall, one point per setting (median, min-max bars); existing runs only."""
+def f1_figure(path="results/followup_f1_pr.png", title=True, names=None, chosen=None) -> None:
+    """Precision against recall, one point per setting (median, min-max bars); existing runs only.
+
+    The defaults draw the results figure. The report passes its own path, no title, plain stream
+    names (`names` maps a stream to its panel title) and the committed choice."""
     import matplotlib
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    chosen = json.loads((FOLLOWUP / "f1_choice.json").read_text())["chosen"]
+    if chosen is None:
+        chosen = json.loads((FOLLOWUP / "f1_choice.json").read_text())["chosen"]
+    names_ = names or {}
     final, tune = pd.read_csv("results/followup_f1_final_runs.csv"), pd.read_csv("results/followup_f1_tuning_runs.csv")
     blue, orange, aqua, ink, muted, grid = "#257de0", "#f47230", "#00b894", "#1f1f1f", "#6b6b6b", "#e6e6e6"
     names = {"R1": "1:1", "R4": "1:4", "R10": "1:10", "R20": "1:20", "T": "1:1 + threshold"}
@@ -265,7 +270,7 @@ def f1_figure() -> None:
                         mec=colour, mew=2, elinewidth=1.2, capsize=0, zorder=3)  # fmt: skip
             name = label if label in ("KF50", "N") else f"C {label}"
             ax.annotate(name, (mx, my), xytext=(8, 6), textcoords="offset points", fontsize=9, color=ink)
-        ax.set_title(stream, fontsize=11, color=ink, loc="left")
+        ax.set_title(names_.get(stream, stream), fontsize=11, color=ink, loc="left")
         ax.grid(color=grid, lw=0.8)
         ax.set_axisbelow(True)
         for side in ("top", "right"):
@@ -279,10 +284,12 @@ def f1_figure() -> None:
                plt.Line2D([], [], marker="D", ls="", color=muted, mfc="white", mew=2, ms=8,
                           label="tuning seeds 0-7 only (8 replays): no runs on 100-114")]  # fmt: skip
     fig.legend(handles=handles, loc="lower center", ncol=2, frameon=False, fontsize=9)
-    fig.suptitle("Follow-up F1: precision against recall on credit card (C settings, KF50, N)", fontsize=12, color=ink, x=0.01, ha="left")
-    fig.tight_layout(rect=(0, 0.07, 1, 0.95))
-    fig.savefig("results/followup_f1_pr.png", dpi=150)
-    print("written results/followup_f1_pr.png")
+    if title:
+        fig.suptitle("Follow-up F1: precision against recall on credit card (C settings, KF50, N)", fontsize=12, color=ink, x=0.01, ha="left")
+    fig.tight_layout(rect=(0, 0.07, 1, 0.95 if title else 1))
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+    print(f"written {path}")
 
 
 # ---------------------------------------------------------------- F2
@@ -551,7 +558,14 @@ def f2_bursts() -> None:
         "# Follow-up F2: per-block attack recall on cic_thinned (saved predictions only)\n\n"
         "Recall loss = recall at k = 0 minus recall at k, paired by replay and block; median [min, max] "
         "over (replay, block) pairs.\n\n" + "\n".join(out) + "\n", encoding="utf-8")  # fmt: skip
+    f2_bursts_figure(df)
+    print("written results/followup_f2_bursts.md, .csv, .png")
 
+
+def f2_bursts_figure(df, path="results/followup_f2_bursts.png", title=True) -> None:
+    """Per-block attack recall against block length; `df` is the table saved as results/followup_f2_bursts.csv.
+
+    The defaults draw the results figure; the report passes its own path and no title."""
     import matplotlib
 
     matplotlib.use("Agg")
@@ -587,11 +601,12 @@ def f2_bursts() -> None:
     axes[0].set_ylim(-0.03, 1.03)
     handles, labels = axes[0].get_legend_handles_labels()
     fig.legend(handles, labels, frameon=False, loc="lower center", ncol=3, bbox_to_anchor=(0.5, -0.01))
-    fig.suptitle("Follow-up F2: attack recall per attack block on cic_thinned, by label delay k "
-                 "(median and range over 15 replays; dotted lines mark k)", color=ink, fontsize=11, x=0.01, ha="left")  # fmt: skip
+    if title:
+        fig.suptitle("Follow-up F2: attack recall per attack block on cic_thinned, by label delay k "
+                     "(median and range over 15 replays; dotted lines mark k)", color=ink, fontsize=11, x=0.01, ha="left")  # fmt: skip
     fig.tight_layout(rect=(0, 0.06, 1, 1))
-    fig.savefig("results/followup_f2_bursts.png", dpi=150)
-    print("written results/followup_f2_bursts.md, .csv, .png")
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
 
 
 def main() -> None:

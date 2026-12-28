@@ -2,7 +2,7 @@
 
     python scripts/make_report.py
 
-Needs python-docx and matplotlib (`requirements-report.txt`). Every table is read
+Needs python-docx and matplotlib (`requirements-report.txt`) and the bd24 package. Every table is read
 from the results files in `results/` when the script runs; the figures are the
 committed plots, plus the block diagram, which this script draws and saves to
 `results/report_block_diagram.png`. Numbers in the running text are checked
@@ -15,7 +15,9 @@ Roman 12 pt, numbered Heading 1 / Heading 2, "Table N." captions above tables,
 
 import csv
 import json
+import os
 import re
+import sys
 from pathlib import Path
 
 import matplotlib
@@ -31,10 +33,19 @@ from docx.shared import Emu, Inches, Pt, RGBColor  # noqa: E402
 from matplotlib.patches import FancyArrowPatch, FancyBboxPatch  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))  # bd24: the report figures and the Step 3 recovery setting
+from bd24.eval import followup, realdata  # noqa: E402
+from bd24.eval.headroom import HOLD  # noqa: E402
 RESULTS = ROOT / "results"
 OUT = ROOT / "docs" / "BD24_Final_Report_Team24.docx"
 DIAGRAM = RESULTS / "report_block_diagram.png"
 GITHUB_URL = "https://github.com/NIDHI-cy/bd24-drift-ensemble"
+
+# Plain stream names for tables and figure panels (the code names, such as cic_thinned, stay out of the report)
+STREAM_NAMES = {"credit_control": "Credit card", "cic_natural": "CIC natural", "cic_thinned": "CIC thinned"}
+PANEL_NAMES = {"credit_control": "Credit card (control)", "credit_drift": "Credit card (injected drift)",
+               "cic_natural": "CIC natural", "cic_thinned": "CIC thinned",
+               "cic_thinned_drift": "CIC thinned (injected drift)"}
 
 FONT = "Times New Roman"
 TEXT_WIDTH_DXA = 9026  # A4 width 11906 minus two 1-inch margins (1440 each)
@@ -95,6 +106,46 @@ def csv_rows(name: str) -> list[dict]:
 
 def thousands(n: int) -> str:
     return f"{n:,}"
+
+
+def step5_commits() -> str:
+    """The commits of the Step 5 measurement runs, from the per-run records (audit N6)."""
+    from collections import Counter as Count
+
+    runs = csv_rows("step5_measurements.csv")
+    count = Count(r["commit"] for r in runs).most_common()
+    env = json.loads((RESULTS / "step5_environment.json").read_text(encoding="utf-8"))
+    clean = "" if env["uncommitted_changes"] else "; no uncommitted changes"
+    (main, n_main), (late, n_late) = count
+    return (f"commit {main} for {n_main} of {len(runs)} runs and {late} for the other {n_late} (the code change "
+            f"between them touches only sleep handling in bd24/eval/step5.py){clean}")
+
+
+def _number(value: str):
+    if value == "":
+        return float("nan")
+    try:
+        return float(value)
+    except ValueError:
+        return value
+
+
+def report_figures() -> None:
+    """Report copies of Figures 3-6, drawn from the committed results files by the same plotting code as the
+    results figures, with plain stream names and no title inside the image (the captions carry it)."""
+    import pandas as pd
+
+    rows = [{k: _number(v) for k, v in r.items() if k != "error"} for r in csv_rows("step4_full_runs.csv")]
+    chosen = json.loads((RESULTS / "followup_f1_choice.json").read_text(encoding="utf-8"))["chosen"]
+    here = os.getcwd()
+    os.chdir(ROOT)  # the plotting code reads and writes paths under results/
+    try:
+        realdata.plots(rows, "report_step4", titles=PANEL_NAMES, only=("gmean", "post_drift"))
+        followup.f1_figure("results/report_f1_pr.png", title=False, names=PANEL_NAMES, chosen=chosen)
+        followup.f2_bursts_figure(pd.read_csv("results/followup_f2_bursts.csv"), "results/report_f2_bursts.png",
+                                  title=False)
+    finally:
+        os.chdir(here)
 
 
 # ---------------------------------------------------------------- references
@@ -277,8 +328,11 @@ def _row_props(tr, header=False):
         trpr.append(OxmlElement("w:tblHeader"))
 
 
-def grid(doc, header, rows, widths, bold_rows=(), size=9.5, note=None):
-    """A 'Table Grid' table like the reference: fixed layout, shaded bold header row, 9.5 pt."""
+def grid(doc, header, rows, widths, bold_rows=(), size=9.5, note=None, keep=False):
+    """A 'Table Grid' table like the reference: fixed layout, shaded bold header row, 9.5 pt.
+
+    keep=True keeps the whole table on one page (where it fits); otherwise only the header row stays
+    with the first data row."""
     total = sum(widths)
     widths = [round(w * TEXT_WIDTH_DXA / total) for w in widths]
     t = doc.add_table(rows=1 + len(rows), cols=len(header))
@@ -299,9 +353,9 @@ def grid(doc, header, rows, widths, bold_rows=(), size=9.5, note=None):
             p = cell.paragraphs[0]
             p.alignment = WD_ALIGN_PARAGRAPH.LEFT
             p.paragraph_format.space_after = Pt(0)
-            if r_i == 0:
+            if r_i == 0 or (keep and r_i < len(rows)):
                 p.paragraph_format.keep_with_next = True
-            run = p.add_run(str(value))
+            run = p.add_run(re.sub(r"(?<![\w.\])])-(?=\d)", "\u2212", str(value)))
             run.font.size = Pt(size)
             run.font.bold = bold
     if note:
@@ -664,9 +718,16 @@ def setup_section(doc):
                    f"{env['docker']['mem_total_bytes'] / gib:.2f} GiB visible"],
         ["Streaming (Step 5, F3)", f"Kafka {kafka} (one broker), Spark {spark} in local[N] mode, driver memory 2 GB, "
                                    f"Python {container_python} in the image"],
-        ["Code of the Step 5 measurements", f"commit {env['commit']}, no uncommitted changes"],
+        ["Code of the Step 5 measurements", step5_commits()],
     ], widths=[2600, 6426])
 
+    f1_final = csv_rows("followup_f1_final_runs.csv")
+    f1_tune = len(csv_rows("followup_f1_tuning_runs.csv"))
+    f1_reused = sum("Step 4" in r["label"] for r in f1_final)
+    f1_new = len(f1_final) - f1_reused
+    f2 = csv_rows("followup_f2_runs.csv")
+    f2_reused = sum(r["method"] == "KF50" and r["delay"] == "0" and r["seed"] != "100" for r in f2)
+    f2_new = len(f2) - f2_reused
     runs = [
         ["Step 3: synthetic streams", "100-114", thousands(len(csv_rows("final_runs.csv"))),
          "11 variants × 15 seeds × 20 streams"],
@@ -676,11 +737,12 @@ def setup_section(doc):
          "C, A and H on five streams, Spark against Step 4"],
         ["Step 5: speed and latency", "100-102", thousands(len(csv_rows("step5_measurements.csv"))),
          "cores, state saving, micro-batch size, live producer"],
-        ["F1: precision on credit card", "0-7, then 100-114",
-         f"{len(csv_rows('followup_f1_tuning_runs.csv'))} + {len(csv_rows('followup_f1_final_runs.csv'))}",
-         "tuning, then the chosen setting once"],
-        ["F2: delayed labels", "100-114", thousands(len(csv_rows("followup_f2_runs.csv"))),
-         "label delay k = 0, 10,000 and 50,000 rows (scored runs, including reused references)"],
+        ["F1: precision on credit card", "0-7, then 100-114", f"{f1_tune} + {f1_new}",
+         f"tuning: A and C, 5 settings, 2 credit streams, 8 seeds; final: A and C at 1:20, 2 streams, 15 replays, "
+         f"compared with {f1_reused} Step 4 runs reused unchanged (A, C, N and KF50)"],
+        ["F2: delayed labels", "100-114", thousands(f2_new),
+         f"label delay k = 0, 10,000 and 50,000 rows; {f2_reused} more are Step 4 runs reused unchanged "
+         "(KF50 at k = 0, seeds 101-114)"],
         ["F3: distributed scoring", "0, 100",
          f"{len(csv_rows('followup_f3_parity.csv'))} + {len(csv_rows('followup_f3_throughput.csv'))}",
          "parity, then throughput at 1, 2 and 4 cores"],
@@ -738,7 +800,7 @@ def results(doc):
               "members or from recall voting: H, which only clears, beats A by +0.0139, while C is slightly below H "
               "(−0.0019, lower in 15 of 15), and recall voting is slightly below equal votes (C−B −0.0013). At 1% "
               "minority none of these differ in practice. Oversampling matters most by far: without it (N) the "
-              "G-mean after the drift is about 0.49 lower at 1% and 0.59 lower at 0.2%.")
+              "G-mean after the drift is lower by 0.4864 at 1% and 0.5895 at 0.2% (A−N).")
     para(doc, "Replacement and recall voting add nothing because the members are near-copies: they differ only by "
               "seed and oversampling draw and agree on 99.6% to 99.7% of records at 0.2%, so replacing 3 of 10 hardly "
               "changes the vote and their recalls are almost equal. Old minority rows matter only at 0.2%, where "
@@ -746,8 +808,9 @@ def results(doc):
               "almost nothing to clear. One fixed mix of varied members, tried on the tuning seeds, performed worse, "
               "possibly because its members were already weaker before the drift. After abrupt severe drift at 0.2%, "
               "recovery took a median of 65 minority records for C against 120 for A. Here \"recovered\" means that "
-              "the G-mean, having fallen below 95% of A's pre-drift level on the same seed, is back above it for a "
-              "set number of records.")
+              "the G-mean, having fallen below 95% of A's pre-drift level on the same seed, is back above it and "
+              f"stays there for {HOLD} minority records' worth of rows ({thousands(round(HOLD / 0.002))} rows at "
+              f"0.2%, {thousands(round(HOLD / 0.01))} at 1%).")
 
     # ---- 5.2 real data
     heading(doc, "5.2 Real data (Step 4)", 2)
@@ -762,9 +825,16 @@ def results(doc):
                        "(median)")
     grid(doc, ["Method", "Credit card", "CIC natural", "CIC thinned", "Post-drift, natural", "Post-drift, thinned"],
          rows, widths=[850, 2000, 2000, 2000, 1088, 1088], bold_rows=[variants.index("C")])
-    figure(doc, RESULTS / "step4_full_gmean.png", "Prequential G-mean per replay (dots) and median (bar) for every "
-           "method on the five real-data streams")
+    figure(doc, RESULTS / "report_step4_gmean.png", "Prequential G-mean per replay (dots) and median (bar) for every "
+           "method on the five real-data streams", max_height_in=2.7)
 
+    runtime = table("step4_full.md", "cic_natural", "Runtime")
+    kf, c_run = row(runtime, "KF50"), row(runtime, "C")
+    kf_retrain = thousands(round(float(median_only(kf["retraining s"]))))
+    kf_total = thousands(round(float(median_only(kf["total s"]))))
+    lo, hi = kf["total s"].split(" [")[1].rstrip("]").split(", ")
+    kf_range = f"{thousands(round(float(lo)))}-{thousands(round(float(hi)))}"
+    c_total = round(float(median_only(c_run["total s"])))
     caption_table(doc, "C against the batch KD-tree baseline KF50 (medians over 15 replays)")
     rows = []
     for s, label in streams:
@@ -773,20 +843,23 @@ def results(doc):
         for v in ("C", "KF50"):
             sc, pr = row(scores[s], v), row(prec, v)
             rows.append([label, v, median_only(sc["prequential_gmean"]), median_only(sc["positive_recall"]),
-                         median_only(pr["precision"]), median_only(pr["false positives per true positive"]),
+                         median_only(pr["precision"]), f'{float(median_only(pr["false positives per true positive"])):.1f}',
                          f"{gain['median']} ({gain['>0']} / {gain['<0']})" if v == "C" else ""])
     grid(doc, ["Stream", "Method", "G-mean", "Recall", "Precision", "False alerts per positive caught",
                "C − KF50 in G-mean (replays higher / lower)"], rows, widths=[1250, 950, 900, 900, 1000, 1500, 2526],
-         bold_rows=[0, 2, 4])
+         bold_rows=[0, 2, 4], keep=True)
     para(doc, "**Oversampling and online updating clearly beat the batch baselines.** Oversampling against none "
               "(A−N) raises the prequential G-mean by +0.061 on credit card and +0.106 on CIC thinned, and the "
               "post-drift G-mean on CIC natural by +0.305, in 15 of 15 replays. C beats KF50 on G-mean and recall in "
-              "15 of 15 replays on every stream. The gap is small on credit card (+0.020), where one concept holds "
+              "15 of 15 replays on every stream. The gap is small on credit card (+0.0201), where one concept holds "
               "throughout, and large where new attack types arrive (post-drift G-mean +0.299 on CIC natural and "
               "+0.435 on CIC thinned). This comparison does not isolate the method: C learns from every 1,000-row "
               "batch while KF50 refits only every 50 batches, and KF50 was not tuned (Spark ML's defaults), while "
               "the ensemble's settings were tuned on seeds 0-7. It shows what online updating gains over this "
-              "retraining schedule, not a property of KD-tree oversampling at its best settings.")
+              "retraining schedule, not a property of KD-tree oversampling at its best settings. "
+              f"It also costs far less: on CIC natural KF50 spends a median of {kf_retrain} s per replay retraining "
+              f"({kf_total} s in total, {kf_range} s across replays), while C's whole run takes {c_total} s; these "
+              "runtimes are rough, because the machine was under memory pressure throughout the run.")
     para(doc, "**The price is false alerts.** KF50 has far higher precision on credit card (0.739 against 0.086): C "
               "raises about 11 false alerts per fraud caught (10.7), KF50 about one per three frauds caught, but it "
               "misses more frauds. On CIC natural C has about four times KF50's false positives, both small next to "
@@ -795,8 +868,8 @@ def results(doc):
               "fraud; follow-up F1 (Section 5.3) tests lower ratios. The frozen KF scores 0 on CIC-IDS2017, because "
               "the only attacks in its warm-up are FTP-Patator, and KK's CIC results are artifacts of tied split "
               "values and its one-leaf search, so neither is a serious competitor.")
-    figure(doc, RESULTS / "step4_full_post_drift.png", "Post-drift G-mean on CIC-IDS2017 per replay: the mean over "
-           "attack types of the G-mean on each type's first 100 scored flows")
+    figure(doc, RESULTS / "report_step4_post_drift.png", "Post-drift G-mean on CIC-IDS2017 per replay: the mean over "
+           "attack types of the G-mean on each type's first 100 scored flows", max_height_in=2.2)
 
     caption_table(doc, "Drift handling on real data: paired differences, median (replays higher / lower)")
     rows = []
@@ -813,14 +886,15 @@ def results(doc):
     nat = row(scores["cic_natural"], "C")
     para(doc, "**Drift-triggered replacement does not help on real data.** C and A are practically equal on credit "
               "card and CIC thinned, and on CIC natural C is worse than A in 15 of 15 replays (post-drift G-mean "
-              "−0.062). The detectors were designed for rare minorities (0.2-1%), but CIC natural has 24% attacks, "
+              "−0.0620). The detectors were designed for rare minorities (0.2-1%), but CIC natural has 24% attacks, "
               "which start and stop in bursts. C's drift detectors raise a median of "
               f"{short_counts(nat['drift_alarms'])} drift alarms per replay, and C replaces members "
               f"{short_counts(nat['replacements'])} times, almost once per alarm; the ratio detector adds "
               f"{short_counts(nat['ratio_alarms'])} alarms, which are only logged. A likely mechanism, not tested, is "
-              "that each replacement throws away members that had learned earlier attack types: C−H is −0.055 in "
+              "that each replacement throws away members that had learned earlier attack types: C−H is −0.0545 in "
               "post-drift G-mean, and a fixed schedule with fewer replacements (E) does better than C. Recall voting "
-              "again adds nothing: C−B stays within ±0.003 except in post-drift G-mean on CIC natural (−0.006).")
+              "again adds nothing: the median of C−B is within ±0.0001 except in post-drift G-mean on CIC natural "
+              "(−0.0055).")
     drift = table("step4_full.md", "cic_thinned_drift", "Injected drift")
     para(doc, "On credit card the injected drift was mild (drift cosine 0.988): most runs showed no drop at all, and "
               "with about 145 frauds on each side nothing can be compared. On CIC thinned it was stronger (cosine "
@@ -844,11 +918,12 @@ def results(doc):
     para(doc, "On the tuning seeds, lowering the oversampling ratio traded a little recall for much higher "
               "precision. The rule fixed in advance (G-mean within 0.02 of the best, then the highest precision) "
               "chose 1:20, which was then run once on seeds 100-114. Against its own 1:1 setting, C at 1:20 cuts the "
-              "false alerts per fraud caught from about 11 to 1.3 (precision 0.086 to 0.437) for 0.011 G-mean. It "
+              "false alerts per fraud caught from 10.7 to 1.3 (precision 0.086 to 0.437) for 0.011 G-mean (paired "
+              "median). It "
               "still has higher G-mean and recall than KF50 in 15 of 15 replays, but lower precision: the gap narrows "
               "from about 0.65 to about 0.30 and does not close. 1:20 was the most extreme ratio tested, the tuning "
               "and final replays share most of their rows, and F1 covers credit card only.")
-    figure(doc, RESULTS / "followup_f1_pr.png", "Precision against fraud recall on credit card for C at each "
+    figure(doc, RESULTS / "report_f1_pr.png", "Precision against fraud recall on credit card for C at each "
            "oversampling setting, KF50 and N; filled points: seeds 100-114; hollow points: tuning seeds only")
 
     # ---- 5.4 F2
@@ -865,8 +940,8 @@ def results(doc):
     para(doc, "Here each row's label reaches the method only k rows after the row was predicted, while every "
               "prediction is still scored at once. On credit card, G-mean and recall barely move for any method and "
               "precision falls as k grows (C at k = 50,000: −0.044, lower in 15 of 15). On CIC thinned the delay hurts "
-              "every method badly: at k = 10,000 the G-mean falls by 0.108 (A), 0.117 (C) and 0.229 (KF50), and at "
-              "k = 50,000 by 0.51, 0.45 and 0.36. A test on the saved predictions supports, for most of the loss, the "
+              "every method badly: at k = 10,000 the G-mean falls by 0.108 (A), 0.117 (C) and 0.229 (KF50) in paired "
+              "medians, and at k = 50,000 by 0.512, 0.454 and 0.363. A test on the saved predictions supports, for most of the loss, the "
               "explanation that attack types arrive in bursts and a burst's labels come only after most of it has "
               "been scored. The ranking against KF50 holds in the median at every k, but on CIC thinned at "
               "k = 50,000 C is ahead in only 12 of 15 replays.")
@@ -875,7 +950,7 @@ def results(doc):
               "+0.002 G-mean, but single replays on CIC thinned at k = 50,000 moved by −0.21 to +0.11. Individual "
               "replays there are highly sensitive to small implementation details, so only the medians and the "
               "paired counts should be relied on.")
-    figure(doc, RESULTS / "followup_f2_bursts.png", "Attack recall in each attack block of CIC thinned against block "
+    figure(doc, RESULTS / "report_f2_bursts.png", "Attack recall in each attack block of CIC thinned against block "
            "length, for A, C and KF50 at k = 0, 10,000 and 50,000; dotted lines mark the two delays")
 
     # ---- 5.5 Step 5
@@ -904,9 +979,12 @@ def results(doc):
               f"rows. The restart test passed at all {passed} hard-kill points (inside a micro-batch, right after a "
               "replacement, halfway through writing the state file, and after the save but before Spark's commit): "
               f"each resumed run differed from the uninterrupted one on 0 of {restart[1][0][4]} rows.")
-    para(doc, "**Speed.** At 1,000-row micro-batches the full method processes about 3,200-5,100 rows/s, bounded "
+    speeds = [int(r[1].split(" [")[0].replace(",", "")) for r in rows]
+    times = [int(r[3].split(" / ")[0]) for r in rows]
+    para(doc, f"**Speed.** At 1,000-row micro-batches the full method processes {thousands(min(speeds))}-"
+              f"{thousands(max(speeds))} rows/s (medians, Table {Counter.table}), bounded "
               "mainly by Spark's fixed cost per micro-batch: a query that only reads and decodes reaches 5,000-6,500 "
-              "rows/s, and the whole pipeline takes 32-66 ms of a 180-290 ms micro-batch. More cores do not help, as "
+              f"rows/s, and the whole pipeline takes 32-66 ms of a {min(times)}-{max(times)} ms micro-batch. More cores do not help, as "
               "expected with the learning on the driver. Saving the state after every micro-batch costs about 3-6 ms. "
               "Larger micro-batches raise throughput (8,400-15,400 rows/s at 10,000 rows), but batch size is a frozen "
               "method setting, so those runs measure throughput only. With a live producer at half the measured "
@@ -918,7 +996,7 @@ def results(doc):
     # ---- 5.6 F3
     heading(doc, "5.6 Distributed scoring (follow-up F3)", 2)
     f3 = table("followup_f3.md", "Throughput")
-    rows = [[r[0], r[1], r[2], r[3], r[4], r[5], r[-1]] for r in f3[1]]
+    rows = [[STREAM_NAMES[r[0]], r[1], r[2], r[3], r[4], r[5], r[-1]] for r in f3[1]]
     caption_table(doc, "Follow-up F3: scoring on the executors against driver mode, replay 100")
     grid(doc, ["Stream", "Cores", "Driver rows/s", "Distributed rows/s", "Ratio",
                "Trigger ms, median (driver / distributed)", "Flag"], rows, widths=[1500, 700, 1200, 1400, 800, 2126, 1300])
@@ -962,7 +1040,8 @@ def conclusion(doc):
               "matches the local runner row for row and survives hard kills, and tested each part under plans fixed "
               "before the final runs. The parts that work are random oversampling and online updating: they beat the "
               "base paper's KD-tree oversampling, as retrained here, on G-mean and recall wherever new attack types "
-              "arrive, at a small fraction of its retraining cost; and clearing old minority rows after a drift helps "
+              "arrive, and on CIC natural C's whole run takes about a twentieth of the time KF50 spends retraining; and "
+              "clearing old minority rows after a drift helps "
               "when the minority is very rare. The parts that do not are member replacement and recall voting: with "
               "members that are near-copies they add nothing, and with frequent, bursty attacks the detectors fire so "
               "often that replacement does harm. The gains cost precision, which a lower oversampling ratio recovers "
@@ -1039,6 +1118,7 @@ def references(doc):
 def main() -> None:
     doc = Document()
     setup(doc)
+    report_figures()
     title_page(doc)
     problem_id(doc)
     related_work(doc)
