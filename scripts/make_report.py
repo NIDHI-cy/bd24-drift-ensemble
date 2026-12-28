@@ -17,6 +17,7 @@ import csv
 import json
 import os
 import re
+import statistics
 import sys
 from pathlib import Path
 
@@ -130,9 +131,32 @@ def _number(value: str):
         return value
 
 
+def sig2(v: float) -> str:
+    """Two significant figures, with one decimal kept from 10 up (10.7, 0.35, 0.013, 0.0034)."""
+    return f"{v:.1f}" if v >= 10 else f"{v:#.2g}".rstrip(".")
+
+
+def crop_title(source: Path, target: Path) -> None:
+    """Copy a committed figure without the title line at its top: drop everything above the first blank
+    band of rows that follows the first line of text. The plot itself is not redrawn."""
+    from PIL import Image
+
+    with Image.open(source) as im:
+        grey = im.convert("L")
+        w, h = grey.size
+        px = grey.load()
+        inked = [any(px[x, y] < 200 for x in range(w)) for y in range(min(h, 200))]
+        top = inked.index(True)
+        gap = inked.index(False, top)
+        nxt = inked.index(True, gap)
+        im.crop((0, (gap + nxt) // 2, w, h)).save(target)
+
+
 def report_figures() -> None:
-    """Report copies of Figures 3-6, drawn from the committed results files by the same plotting code as the
-    results figures, with plain stream names and no title inside the image (the captions carry it)."""
+    """Report copies of Figures 2-6 with no title inside the image (the captions carry it). Figures 3-6 are
+    drawn from the committed results files by the same plotting code as the results figures, with plain
+    stream names; Figure 2 needs per-seed traces that are not committed, so its committed image is cropped."""
+    crop_title(RESULTS / "final_gmean_0.002.png", RESULTS / "report_final_gmean_0.002.png")
     import pandas as pd
 
     rows = [{k: _number(v) for k, v in r.items() if k != "error"} for r in csv_rows("step4_full_runs.csv")]
@@ -793,7 +817,7 @@ def results(doc):
               "the rule fixed in the plan (\"practically equal\" when the interval lies within ±0.005).")
     caption_table(doc, "Synthetic streams, seeds 100-114: paired differences in G-mean after the drift")
     grid(doc, ["Comparison", "1% minority", "0.2% minority"], rows, widths=[2900, 3063, 3063])
-    figure(doc, RESULTS / "final_gmean_0.002.png", "G-mean on fresh records at 0.2% minority, mean over seeds "
+    figure(doc, RESULTS / "report_final_gmean_0.002.png", "G-mean on fresh records at 0.2% minority, mean over seeds "
            "100-114, for A, H, C and S on the ten synthetic streams; dashed line: true drift; ticks: alarms of C")
     para(doc, "Reacting to drift helps when the minority is very rare: at 0.2%, C beats A by +0.0120 in 15 of 15 "
               "seeds, most under abrupt severe drift. But the gain comes from clearing old rows, not from replacing "
@@ -835,6 +859,12 @@ def results(doc):
     lo, hi = kf["total s"].split(" [")[1].rstrip("]").split(", ")
     kf_range = f"{thousands(round(float(lo)))}-{thousands(round(float(hi)))}"
     c_total = round(float(median_only(c_run["total s"])))
+    fp_per_tp = {}  # full-precision medians from the per-run records (the markdown table rounds to 0.001)
+    for r in csv_rows("step4_full_runs.csv"):
+        if r["fp_per_tp"] == "":  # no true positives (KF on CIC)
+            continue
+        fp_per_tp.setdefault((r["stream"], r["variant"]), []).append(float(r["fp_per_tp"]))
+    fp_per_tp = {k: statistics.median(v) for k, v in fp_per_tp.items()}
     caption_table(doc, "C against the batch KD-tree baseline KF50 (medians over 15 replays)")
     rows = []
     for s, label in streams:
@@ -843,7 +873,7 @@ def results(doc):
         for v in ("C", "KF50"):
             sc, pr = row(scores[s], v), row(prec, v)
             rows.append([label, v, median_only(sc["prequential_gmean"]), median_only(sc["positive_recall"]),
-                         median_only(pr["precision"]), f'{float(median_only(pr["false positives per true positive"])):.1f}',
+                         median_only(pr["precision"]), sig2(fp_per_tp[s, v]),
                          f"{gain['median']} ({gain['>0']} / {gain['<0']})" if v == "C" else ""])
     grid(doc, ["Stream", "Method", "G-mean", "Recall", "Precision", "False alerts per positive caught",
                "C − KF50 in G-mean (replays higher / lower)"], rows, widths=[1250, 950, 900, 900, 1000, 1500, 2526],
@@ -1053,7 +1083,7 @@ def conclusion(doc):
 
 def github(doc):
     heading(doc, "8. GitHub Repository", 1)
-    para(doc, f"Repository: {GITHUB_URL} (final version: tag v1.0-final)")
+    para(doc, f"Repository: {GITHUB_URL} (final version: tag v1.0.1-final)")
     para(doc, "The repository holds all code, the tests, the plans written before each run, every results table and "
               "figure, the audit and the generator of this report. The data are not in it: docs/DATA.md gives the "
               "sources, checksums and download commands.")
